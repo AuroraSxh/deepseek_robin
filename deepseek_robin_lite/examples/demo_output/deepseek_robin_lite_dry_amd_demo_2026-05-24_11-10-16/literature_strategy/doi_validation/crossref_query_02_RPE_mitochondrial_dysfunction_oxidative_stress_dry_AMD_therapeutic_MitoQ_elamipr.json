@@ -1,0 +1,35 @@
+[
+  {
+    "authors": "Jim Carr, Christiana Dinah",
+    "doi": "10.1186/isrctn59733193",
+    "error": "",
+    "journal": "http://isrctn.com/",
+    "source": "Crossref",
+    "title": "ReNEW: a clinical trial investigating the efficacy and safety of elamipretide in subjects who have dry age-related macular degeneration (Dry AMD)",
+    "url": "https://doi.org/10.1186/isrctn59733193",
+    "valid": true,
+    "year": "2024"
+  },
+  {
+    "authors": "David M. Rabin, Richard L. Rabin, Timothy A. Blenkinsop, Sally Temple, Jeffrey H. Stern",
+    "doi": "10.18632/aging.100516",
+    "error": "",
+    "journal": "Aging",
+    "source": "Crossref",
+    "title": "Chronic oxidative stress upregulates Drusen-related protein expression in adult human RPE stem cell-derived RPE cells: A novel culture model for dry AMD",
+    "url": "https://doi.org/10.18632/aging.100516",
+    "valid": true,
+    "year": "2012"
+  },
+  {
+    "authors": "Chia-Jung Li",
+    "doi": "10.3390/biom10111558",
+    "error": "",
+    "journal": "Biomolecules",
+    "source": "Crossref",
+    "title": "Oxidative Stress and Mitochondrial Dysfunction in Human Diseases: Pathophysiology, Predictive Biomarkers, Therapeutic",
+    "url": "https://doi.org/10.3390/biom10111558",
+    "valid": true,
+    "year": "2020"
+  }
+]

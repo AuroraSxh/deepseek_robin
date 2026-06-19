@@ -1,0 +1,35 @@
+[
+  {
+    "authors": "Gai-yun Li, Pei-sen Yao",
+    "doi": "10.21203/rs.3.rs-3097550/v1",
+    "error": "",
+    "journal": "",
+    "source": "Crossref",
+    "title": "Causal relationship between gut microbiome and risk of AMD: a two-sample Mendelian Randomization study",
+    "url": "https://doi.org/10.21203/rs.3.rs-3097550/v1",
+    "valid": true,
+    "year": "2023"
+  },
+  {
+    "authors": "Yihao Lu, Ke Xu, Nathaniel Maydanchik, Bowei Kang, Brandon L. Pierce, Fan Yang, et al",
+    "doi": "10.1016/j.ajhg.2024.06.012",
+    "error": "",
+    "journal": "The American Journal of Human Genetics",
+    "source": "Crossref",
+    "title": "An integrative multi-context Mendelian randomization method for identifying risk genes across human tissues",
+    "url": "https://doi.org/10.1016/j.ajhg.2024.06.012",
+    "valid": true,
+    "year": "2024"
+  },
+  {
+    "authors": "",
+    "doi": "10.1017/pcm.2023.5.pr2",
+    "error": "",
+    "journal": "",
+    "source": "Crossref",
+    "title": "Review: Mendelian randomization as a tool to inform drug development using human genetics \u2014 R0/PR2",
+    "url": "https://doi.org/10.1017/pcm.2023.5.pr2",
+    "valid": true,
+    "year": "2023"
+  }
+]

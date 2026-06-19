@@ -1,0 +1,7 @@
+treatment,mean_intensity,std_error,p_val,adj_p_val,interpretation
+DMSO control,1.00,0.08,1.0,1.0,baseline control
+MitoQ,1.72,0.12,0.004,0.018,increased RPE survival marker signal
+MCC950,1.21,0.10,0.080,0.160,modest inflammasome-linked signal
+Pegcetacoplan,1.08,0.11,0.320,0.480,weak effect in this local assay
+Trehalose,1.55,0.14,0.011,0.033,autophagy-linked rescue-like signal
+Fenofibrate,1.33,0.09,0.040,0.090,possible lipid-metabolism signal

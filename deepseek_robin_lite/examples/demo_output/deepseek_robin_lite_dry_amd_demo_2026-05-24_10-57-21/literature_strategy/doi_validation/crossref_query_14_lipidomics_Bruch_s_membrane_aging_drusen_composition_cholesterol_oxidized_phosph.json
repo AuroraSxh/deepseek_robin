@@ -1,0 +1,35 @@
+[
+  {
+    "authors": "Emma Leah",
+    "doi": "10.1038/lipidmaps.2010.19",
+    "error": "",
+    "journal": "Lipidomics Gateway",
+    "source": "Crossref",
+    "title": "Membrane phospholipids: Stressing saturation",
+    "url": "https://doi.org/10.1038/lipidmaps.2010.19",
+    "valid": true,
+    "year": "2010"
+  },
+  {
+    "authors": "Emma Leah",
+    "doi": "10.1038/lipidmaps.2009.20",
+    "error": "",
+    "journal": "Lipidomics Gateway",
+    "source": "Crossref",
+    "title": "Alzheimer's and oxidized cholesterol: Neighbors come together",
+    "url": "https://doi.org/10.1038/lipidmaps.2009.20",
+    "valid": true,
+    "year": "2009"
+  },
+  {
+    "authors": "",
+    "doi": "10.1021/acs.biomac.3c00711.s001",
+    "error": "",
+    "journal": "",
+    "source": "Crossref",
+    "title": "Cholesterol-Mediated Anchoring of Phospholipids onto Proteinosomes for Switching Membrane Permeability",
+    "url": "https://doi.org/10.1021/acs.biomac.3c00711.s001",
+    "valid": true,
+    "year": ""
+  }
+]

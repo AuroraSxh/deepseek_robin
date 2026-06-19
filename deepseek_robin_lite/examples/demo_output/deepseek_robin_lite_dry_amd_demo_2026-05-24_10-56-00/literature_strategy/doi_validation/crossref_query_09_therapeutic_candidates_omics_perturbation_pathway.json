@@ -1,0 +1,35 @@
+[
+  {
+    "authors": "Arber Qoku, Tyra Stickel, Sareh AmeriFar, Thomas Oellerich, Sebastian Wolf, Florian Buettner",
+    "doi": "10.64898/2026.03.20.713295",
+    "error": "",
+    "journal": "",
+    "source": "Crossref",
+    "title": "PACMON: Pathway-guided Multi-Omics data integration for interpreting large-scale perturbation screens",
+    "url": "https://doi.org/10.64898/2026.03.20.713295",
+    "valid": true,
+    "year": "2026"
+  },
+  {
+    "authors": "Aishwarya Swain, Archana Pan",
+    "doi": "10.1089/omi.2022.0180",
+    "error": "",
+    "journal": "OMICS: A Journal of Integrative Biology",
+    "source": "Crossref",
+    "title": "Protein Therapeutic Target Candidates Against\n                    <i>Acinetobacter baumannii</i>\n                    , a Pathogen of Concern to Planetary Health: A Network-Based Integrative Omics Drug Discovery Approach",
+    "url": "https://doi.org/10.1089/omi.2022.0180",
+    "valid": true,
+    "year": "2023"
+  },
+  {
+    "authors": "Fariba Dehghanian, Seyedeh Zahra Hosseini Imani, Amirhosein Naghsh-Nilchi, Sheyda Khalilian",
+    "doi": "10.5812/pmco-124241",
+    "error": "",
+    "journal": "Precision Medicine and Clinical OMICS",
+    "source": "Crossref",
+    "title": "Hippo Signaling Pathway and Cancer: Molecular Regulation and Therapeutic Targets",
+    "url": "https://doi.org/10.5812/pmco-124241",
+    "valid": true,
+    "year": "2022"
+  }
+]
