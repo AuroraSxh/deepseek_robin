@@ -1,784 +1,178 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DeepSeek Robin-lite v2.1.4 · 使用文档</title>
-<script src="https://cdn.tailwindcss.com"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.5/dist/cdn.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@10.6.1/dist/mermaid.min.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepSeek Robin-lite v2.3.1 · 本机 Agent 使用指南</title>
 <style>
-:root { color-scheme: light dark; }
-html { scroll-behavior: smooth; scroll-padding-top: 4.5rem; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
-.gradient-text { background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 50%, #ec4899 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
-.gradient-bg { background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 50%, #ec4899 100%); }
-.hero-bg {
-  background:
-    radial-gradient(ellipse 800px 400px at 50% 0%, rgba(99,102,241,0.15), transparent),
-    radial-gradient(ellipse 600px 300px at 80% 100%, rgba(236,72,153,0.10), transparent);
+:root {
+  color-scheme: light dark;
+  --paper: #fff; --ink: #222529; --note: #535860; --line: #dce1e5;
+  --accent: #156656; --code: #f1f5f4; --warn: #914600;
 }
-.dark .hero-bg {
-  background:
-    radial-gradient(ellipse 800px 400px at 50% 0%, rgba(99,102,241,0.25), transparent),
-    radial-gradient(ellipse 600px 300px at 80% 100%, rgba(236,72,153,0.15), transparent);
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #191b1e; --ink: #eef1f2; --note: #bfc6cc; --line: #3d4249;
+    --accent: #75dec6; --code: #252a2e; --warn: #ffbe80;
+  }
 }
-.code-block { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 0.875rem; line-height: 1.5; }
-.fade-in { animation: fadeIn 0.4s ease-out; }
-@keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-.tab-active { background: linear-gradient(135deg, #6366f1, #8b5cf6); color: white; }
-[x-cloak] { display: none !important; }
-.mermaid { background: transparent !important; }
-.glow:hover { box-shadow: 0 0 20px rgba(139,92,246,0.4); transition: box-shadow 0.3s; }
-.scroll-shadow {
-  background:
-    linear-gradient(white 30%, rgba(255,255,255,0)) 0 0/100% 20px no-repeat,
-    linear-gradient(rgba(255,255,255,0), white 70%) 0 100%/100% 20px no-repeat,
-    linear-gradient(rgba(0,0,0,0.1), rgba(0,0,0,0)) 0 0/100% 8px no-repeat,
-    linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0.1)) 0 100%/100% 8px no-repeat;
-  background-attachment: local, local, scroll, scroll;
+* { box-sizing: border-box; }
+html { scroll-padding-top: 2rem; }
+body {
+  margin: auto; max-width: 72rem; padding: 0 2rem 4rem; overflow-wrap: anywhere;
+  background: var(--paper); color: var(--ink);
+  font: 1rem/1.8 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
-.dark .scroll-shadow {
-  background:
-    linear-gradient(rgb(15,23,42) 30%, rgba(15,23,42,0)) 0 0/100% 20px no-repeat,
-    linear-gradient(rgba(15,23,42,0), rgb(15,23,42) 70%) 0 100%/100% 20px no-repeat,
-    linear-gradient(rgba(255,255,255,0.1), rgba(255,255,255,0)) 0 0/100% 8px no-repeat,
-    linear-gradient(rgba(255,255,255,0), rgba(255,255,255,0.1)) 0 100%/100% 8px no-repeat;
-  background-attachment: local, local, scroll, scroll;
+a { color: var(--accent); text-underline-offset: .28em; }
+a:hover { text-decoration-thickness: 2px; }
+header, nav { display: flex; gap: .7rem 1.2rem; flex-wrap: wrap; }
+header { padding: 1rem 0; border-bottom: 1px solid var(--line); align-items: center; }
+header strong { margin-right: auto; }
+header span, footer { color: var(--note); }
+.layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 3rem; }
+nav { position: sticky; align-self: start; top: 2rem; flex-direction: column; padding-top: 2rem; }
+nav a { text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+section { border-bottom: 1px solid var(--line); padding: 2rem 0; }
+h1, h2, h3 { line-height: 1.35; margin: 0 0 1rem; }
+h1 { font-size: 2.25rem; }
+h2 { font-size: 1.45rem; }
+h3 { font-size: 1.1rem; margin-top: 1.75rem; }
+section > :last-child { margin-bottom: 0; }
+p, ul, pre, table { margin: 1rem 0; }
+ul { padding-left: 1.4em; }
+li + li { margin-top: .55rem; }
+code, pre { font: .91rem/1.7 "SF Mono", Menlo, Consolas, monospace; }
+code { color: var(--accent); }
+pre { background: var(--code); border-left: 3px solid var(--accent); padding: 1rem; overflow-x: auto; }
+pre code { color: inherit; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border-bottom: 1px solid var(--line); padding: .6rem .4rem; text-align: left; }
+.warn { color: var(--warn); }
+footer { padding-top: 1.5rem; }
+@media (max-width: 54rem) {
+  body { padding: 0 1rem 2rem; }
+  .layout { display: block; }
+  nav { position: static; flex-direction: row; padding-top: 1rem; }
+  h1 { font-size: 1.75rem; }
+  th, td { padding: .55rem .2rem; font-size: .875rem; }
+  td code { font-size: .8rem; }
 }
 </style>
-<script>
-tailwind.config = {
-  darkMode: 'class',
-  theme: { extend: { fontFamily: { mono: ['SF Mono', 'Menlo', 'Consolas', 'monospace'] } } }
-};
-document.addEventListener('alpine:init', () => {
-  Alpine.data('darkMode', () => ({
-    dark: localStorage.theme === 'dark' || (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches),
-    toggle() {
-      this.dark = !this.dark;
-      localStorage.theme = this.dark ? 'dark' : 'light';
-      document.documentElement.classList.toggle('dark', this.dark);
-      this.initMermaid();
-    },
-    init() {
-      document.documentElement.classList.toggle('dark', this.dark);
-      this.initMermaid();
-    },
-    initMermaid() {
-      if (window.mermaid) {
-        mermaid.initialize({ startOnLoad: false, theme: this.dark ? 'dark' : 'default', fontFamily: 'inherit' });
-        document.querySelectorAll('.mermaid').forEach(el => {
-          if (el.dataset.original) el.innerHTML = el.dataset.original;
-          else el.dataset.original = el.innerHTML;
-          el.removeAttribute('data-processed');
-        });
-        mermaid.run({ querySelector: '.mermaid' });
-      }
-    }
-  }));
-  Alpine.data('copyable', () => ({
-    copied: false,
-    copy(text) {
-      navigator.clipboard.writeText(text);
-      this.copied = true;
-      setTimeout(() => this.copied = false, 1500);
-    }
-  }));
-});
-</script>
 </head>
-<body class="bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 transition-colors" x-data="darkMode">
-
-<!-- 顶部导航 -->
-<nav class="fixed top-0 inset-x-0 z-50 backdrop-blur-md bg-white/80 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
-  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-    <div class="flex items-center gap-3">
-      <span class="text-2xl">🧬</span>
-      <span class="font-bold text-lg gradient-text">DeepSeek Robin-lite</span>
-      <span class="text-xs px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-200 font-mono">v2.1.4</span>
-    </div>
-    <div class="flex items-center gap-2">
-      <a href="https://github.com" class="hidden sm:inline text-sm text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition">CHANGELOG</a>
-      <button @click="toggle()" class="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition" title="切换主题">
-        <span x-show="!dark" class="text-lg">🌙</span>
-        <span x-show="dark" class="text-lg">☀️</span>
-      </button>
-    </div>
-  </div>
+<body>
+<header>
+  <strong>DeepSeek Robin-lite <span>v2.3.1</span></strong>
+  <a href="README.md">README</a>
+  <a href="DEEPSEEK_ROBIN_LITE_GUIDE.md">详细指南</a>
+  <a href="CHANGELOG.md">版本记录</a>
+</header>
+<div class="layout">
+<nav aria-label="目录">
+  <a href="#overview">概览</a>
+  <a href="#install">安装</a>
+  <a href="#quickstart">Agent 对话与研究</a>
+  <a href="#models">模型接入</a>
+  <a href="#notebook">JupyterLab</a>
+  <a href="#cli">命令行离线示例</a>
+  <a href="#output">核对结果</a>
+  <a href="#runid">恢复或继续</a>
 </nav>
-
-<div class="flex max-w-7xl mx-auto pt-16">
-
-  <!-- 左侧目录 -->
-  <aside class="hidden lg:block w-56 shrink-0 sticky top-16 self-start h-[calc(100vh-4rem)] overflow-y-auto py-8 px-4 text-sm">
-    <nav class="space-y-1">
-      <p class="font-semibold text-slate-500 dark:text-slate-400 text-xs uppercase tracking-wider mb-2">目录</p>
-      <a href="#overview" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">概览</a>
-      <a href="#metrics" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">vs Robin reference</a>
-      <a href="#architecture" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">架构</a>
-      <a href="#quickstart" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">UI 上手</a>
-      <a href="#cli" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">CLI</a>
-      <a href="#runid" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">RUN ID 管理</a>
-      <a href="#output" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">输出文件</a>
-      <a href="#install" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">安装</a>
-      <a href="#faq" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">常见问题</a>
-      <a href="#changelog" class="block px-3 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 transition">更新日志</a>
-    </nav>
-  </aside>
-
-  <!-- 主内容 -->
-  <main class="flex-1 min-w-0 px-4 sm:px-6 lg:px-12 py-8 space-y-16">
-
-  <!-- Hero -->
-  <section id="overview" class="hero-bg -mx-12 px-12 py-12 rounded-3xl">
-    <div class="max-w-4xl">
-      <p class="text-sm font-mono text-indigo-600 dark:text-indigo-400 mb-3">v2.1.4 · 2026-05-27</p>
-      <h1 class="text-5xl sm:text-6xl font-extrabold tracking-tight mb-6">
-        <span class="gradient-text">DeepSeek Robin-lite</span>
-      </h1>
-      <p class="text-xl sm:text-2xl text-slate-700 dark:text-slate-300 leading-relaxed mb-8">
-        Robin 风格的科研发现 agent —
-        真实 PubMed/Crossref/S2 检索 + DeepSeek 推理 +
-        <span class="text-indigo-600 dark:text-indigo-400 font-semibold">Cycle/Round 嵌套闭环</span> +
-        <span class="text-pink-600 dark:text-pink-400 font-semibold">RUN ID 多项目管理</span>。
-      </p>
-      <div class="flex flex-wrap gap-3">
-        <a href="#quickstart" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg gradient-bg text-white font-medium glow transition">
-          🚀 快速上手
-        </a>
-        <a href="#install" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition font-medium">
-          📦 安装
-        </a>
-        <a href="#architecture" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition font-medium">
-          🧬 架构图
-        </a>
-      </div>
-    </div>
-  </section>
-
-  <!-- 量化对比 -->
-  <section id="metrics">
-    <h2 class="text-3xl font-bold mb-6">📊 与 Robin reference 量化对比</h2>
-    <p class="text-slate-600 dark:text-slate-400 mb-6">
-      v2.1 在 dry AMD 完整 wet run（13 小时、13.6M tokens、0 failures）后实测：
-    </p>
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-6 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition glow">
-        <div class="text-3xl font-bold gradient-text">×1.60</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400 mt-1">候选 Falcon 报告</div>
-        <div class="text-xs text-slate-500 mt-2">3,412 词 vs 2,127 词</div>
-      </div>
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-6 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition glow">
-        <div class="text-3xl font-bold gradient-text">×1.82</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400 mt-1">Assay Falcon 报告</div>
-        <div class="text-xs text-slate-500 mt-2">2,724 词 vs 1,500 词</div>
-      </div>
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-6 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition glow">
-        <div class="text-3xl font-bold gradient-text">×0.93</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400 mt-1">Per-query 综述</div>
-        <div class="text-xs text-slate-500 mt-2">1,092 词 vs 1,176 词</div>
-      </div>
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-6 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 transition glow">
-        <div class="text-3xl font-bold text-emerald-500">100%</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400 mt-1">References 块覆盖率</div>
-        <div class="text-xs text-slate-500 mt-2">每篇报告都附 APA 引用</div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 架构图 -->
-  <section id="architecture">
-    <h2 class="text-3xl font-bold mb-6">🧬 三 agent 闭环架构</h2>
-    <p class="text-slate-600 dark:text-slate-400 mb-6">
-      <strong>Cycle</strong> = 一次有新湿实验数据的外环（你做了一批实验回来交数据）；
-      <strong>Round</strong> = cycle 内 LLM 自我反思（固定 2 轮）。
-    </p>
-    <div class="bg-white dark:bg-slate-800 rounded-2xl p-8 border border-slate-200 dark:border-slate-700">
-      <div class="mermaid">
-        flowchart TD
-        A[研究目标 + 疾病 + 初始数据 D₀] --> B{Cycle 1}
-        B --> R1[🔍 Round 1<br/>候选 → Falcon → 排名 → 实验建议]
-        R1 --> CL1[🔄 闭环反思<br/>Promoted/Demoted/Retired]
-        CL1 --> R2[🔍 Round 2 _experimental<br/>基于反思调整]
-        R2 --> REC1[📋 experimental_recommendations.md<br/>下一波湿实验单]
-        REC1 --> WET[💡 研究员做湿实验<br/>几周/几月]
-        WET --> D1[📥 上传新数据 D₁]
-        D1 --> C2{Cycle 2}
-        C2 --> XR[✨ cross_cycle_reflection<br/>D₀→D₁ 综合反思]
-        XR --> R12[Round 1 + 闭环 + Round 2<br/>基于反思 + 新数据]
-        R12 --> REC2[📋 experimental_recommendations.md]
-        REC2 --> MORE[Cycle 3, 4, ...]
-        MORE --> FINAL[📄 ROBIN_LITE_FULL_REPORT.md<br/>跨所有 cycle 整合]
-        style B fill:#6366f1,stroke:#4f46e5,color:white
-        style C2 fill:#8b5cf6,stroke:#7c3aed,color:white
-        style WET fill:#fbbf24,stroke:#f59e0b,color:black
-        style XR fill:#ec4899,stroke:#db2777,color:white
-        style FINAL fill:#10b981,stroke:#059669,color:white
-      </div>
-    </div>
-
-    <h3 class="text-2xl font-bold mt-12 mb-4">📚 文献检索两轮管道</h3>
-    <div class="bg-white dark:bg-slate-800 rounded-2xl p-8 border border-slate-200 dark:border-slate-700">
-      <div class="mermaid">
-        flowchart LR
-        Q[DeepSeek 生成 N 条<br/>PubMed-ready query] --> R1{Round 1<br/>abstract 海选}
-        R1 --> P1[PubMed E-utils]
-        R1 --> P2[Crossref /works]
-        R1 --> P3[Semantic Scholar]
-        P1 --> M[合并去重 + BM25 rerank]
-        P2 --> M
-        P3 --> M
-        M --> R2{Round 2<br/>top-K 全文}
-        R2 --> F1[PMC OA]
-        F1 -->|fail| F2[EuropePMC]
-        F2 -->|fail| F3[Unpaywall PDF]
-        F3 -->|fail| F4[bioRxiv/medRxiv]
-        F4 -->|fail| AB[abstract_only<br/>诚实降级]
-        F1 --> AUDIT[📋 source_tier_audit.csv<br/>每条引用可在 PubMed 点开]
-        F2 --> AUDIT
-        F3 --> AUDIT
-        F4 --> AUDIT
-        AB --> AUDIT
-        style R1 fill:#6366f1,color:white
-        style R2 fill:#8b5cf6,color:white
-        style AUDIT fill:#10b981,color:white
-      </div>
-    </div>
-
-    <h3 class="text-2xl font-bold mt-12 mb-4">🦅 Falcon 章节分段生成</h3>
-    <p class="text-slate-600 dark:text-slate-400 mb-4">
-      每个候选 5 子查询 × 4 论文 = <strong>20 篇证据</strong>；
-      5 章节分段生成，单次 DeepSeek 调用只写一段（避免长上下文截断）。
-    </p>
-    <div class="bg-white dark:bg-slate-800 rounded-2xl p-8 border border-slate-200 dark:border-slate-700">
-      <div class="mermaid">
-        flowchart TB
-        C[候选: 例如 Fingolimod] --> SQ[5 个机制子查询]
-        SQ --> S1[S1PR5 mechanism]
-        SQ --> S2[FTY720 retinal pharmacology]
-        SQ --> S3[AMD in vivo models]
-        SQ --> S4[clinical trials]
-        SQ --> S5[biomarkers]
-        S1 -.-> EV[20 篇证据]
-        S2 -.-> EV
-        S3 -.-> EV
-        S4 -.-> EV
-        S5 -.-> EV
-        EV --> SEC1[§ Overview]
-        SEC1 --> SEC2[§ Therapeutic History]
-        SEC2 --> SEC3[§ Mechanism of Action]
-        SEC3 --> SEC4[§ Expected Effect]
-        SEC4 --> SEC5[§ Overall Evaluation]
-        SEC5 --> REF[## References APA]
-        REF --> OUT[therapeutic_candidate_N_short.txt]
-        style EV fill:#fbbf24,color:black
-        style OUT fill:#10b981,color:white
-      </div>
-    </div>
-  </section>
-
-  <!-- UI 上手 -->
-  <section id="quickstart">
-    <h2 class="text-3xl font-bold mb-6">🚀 快速上手 (Web UI)</h2>
-
-    <div class="bg-slate-900 dark:bg-slate-950 text-emerald-400 font-mono text-sm rounded-xl p-4 mb-6 flex items-center justify-between" x-data="copyable">
-      <code>python -m deepseek_robin_lite.ui</code>
-      <button @click="copy('python -m deepseek_robin_lite.ui')" class="px-3 py-1 rounded text-xs bg-slate-800 hover:bg-slate-700 transition">
-        <span x-show="!copied">📋 复制</span>
-        <span x-show="copied" class="text-emerald-400">✓ 已复制</span>
-      </button>
-    </div>
-    <p class="text-slate-600 dark:text-slate-400 mb-6">
-      浏览器自动打开 <code class="text-indigo-600 dark:text-indigo-400 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">http://127.0.0.1:7860</code>，主界面长这样：
-    </p>
-
-    <div class="grid lg:grid-cols-2 gap-6">
-      <div class="bg-white dark:bg-slate-800 rounded-2xl p-6 border border-slate-200 dark:border-slate-700">
-        <h3 class="font-semibold mb-3 text-lg">主界面（含 Cycle N+1 区）</h3>
-        <img src="screenshots/ui_v21_main.png" alt="UI 主界面" class="rounded-lg shadow-md w-full">
-      </div>
-      <div class="bg-white dark:bg-slate-800 rounded-2xl p-6 border border-slate-200 dark:border-slate-700">
-        <h3 class="font-semibold mb-3 text-lg">高级参数 + 运行进度</h3>
-        <img src="screenshots/ui_running.png" alt="UI 运行进度" class="rounded-lg shadow-md w-full">
-      </div>
-    </div>
-
-    <h3 class="text-2xl font-bold mt-12 mb-4">关键字段</h3>
-    <div class="overflow-x-auto bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
-      <table class="w-full text-sm">
-        <thead class="bg-slate-50 dark:bg-slate-900 text-left">
-          <tr>
-            <th class="px-4 py-3 font-semibold">区域</th>
-            <th class="px-4 py-3 font-semibold">字段</th>
-            <th class="px-4 py-3 font-semibold">说明</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-200 dark:divide-slate-700">
-          <tr><td class="px-4 py-3">🔐 连接</td><td class="px-4 py-3 font-mono">API Key</td><td class="px-4 py-3 text-slate-600 dark:text-slate-400">必填，password 字段，<strong>仅内存，不写盘</strong></td></tr>
-          <tr><td class="px-4 py-3">🔐 连接</td><td class="px-4 py-3 font-mono">Base URL</td><td class="px-4 py-3 text-slate-600 dark:text-slate-400">默认 deepseek.com，代理可改</td></tr>
-          <tr><td class="px-4 py-3">必填</td><td class="px-4 py-3 font-mono">研究目标</td><td class="px-4 py-3 text-slate-600 dark:text-slate-400">中/英都行，多行</td></tr>
-          <tr><td class="px-4 py-3">必填</td><td class="px-4 py-3 font-mono">疾病名</td><td class="px-4 py-3 text-slate-600 dark:text-slate-400">用于 PubMed 关键词</td></tr>
-          <tr><td class="px-4 py-3">文件</td><td class="px-4 py-3 font-mono">实验数据</td><td class="px-4 py-3 text-slate-600 dark:text-slate-400">拖入 CSV/TSV/FCS，<strong>触发闭环</strong></td></tr>
-          <tr><td class="px-4 py-3">文件</td><td class="px-4 py-3 font-mono">证据文件</td><td class="px-4 py-3 text-slate-600 dark:text-slate-400">md/pdf/csv 进 BM25 evidence store</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
-
-  <!-- CLI -->
-  <section id="cli">
-    <h2 class="text-3xl font-bold mb-6">⌨️ CLI 用法</h2>
-    <div x-data="{ tab: 'run' }">
-      <div class="flex gap-2 mb-4 border-b border-slate-200 dark:border-slate-700">
-        <button @click="tab='run'" :class="tab==='run' ? 'tab-active' : 'hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-4 py-2 rounded-t-lg font-medium transition">
-          🚀 启动 Cycle 1
-        </button>
-        <button @click="tab='cycle'" :class="tab==='cycle' ? 'tab-active' : 'hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-4 py-2 rounded-t-lg font-medium transition">
-          🔄 接力 Cycle N+1
-        </button>
-        <button @click="tab='list'" :class="tab==='list' ? 'tab-active' : 'hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-4 py-2 rounded-t-lg font-medium transition">
-          📂 列出所有 runs
-        </button>
-      </div>
-
-      <div x-show="tab==='run'" class="fade-in" x-data="copyable">
-        <p class="text-slate-600 dark:text-slate-400 mb-3">第一次跑，新建 run + 跑 Cycle 1（D₀ 可选）：</p>
-        <div class="relative">
-          <pre class="bg-slate-900 text-emerald-400 code-block rounded-xl p-5 overflow-x-auto"><code id="cmd-run">deepseek-robin-lite run \
-  --goal "Identify therapeutic candidates for dry AMD" \
-  --disease "dry age-related macular degeneration" \
-  --data /path/to/D0_flow_results.csv \
-  --email researcher@example.org \
-  --candidates 8 --assays 5 --falcon-subqueries 5</code></pre>
-          <button @click="copy(document.getElementById('cmd-run').textContent)" class="absolute top-3 right-3 px-3 py-1 rounded text-xs bg-slate-800 text-slate-300 hover:bg-slate-700 transition">
-            <span x-show="!copied">📋 复制</span><span x-show="copied" class="text-emerald-400">✓ 已复制</span>
-          </button>
-        </div>
-        <p class="text-sm text-slate-500 mt-3">跑完会停在 <code class="text-indigo-600 dark:text-indigo-400">cycle_1/experimental_recommendations.md</code>，等用户做湿实验。</p>
-      </div>
-
-      <div x-show="tab==='cycle'" class="fade-in" x-data="copyable">
-        <p class="text-slate-600 dark:text-slate-400 mb-3">做完湿实验后接力 Cycle 2、3、4… 用 <strong class="text-indigo-600 dark:text-indigo-400">RUN ID</strong>（不用记完整路径）：</p>
-        <div class="relative">
-          <pre class="bg-slate-900 text-emerald-400 code-block rounded-xl p-5 overflow-x-auto"><code id="cmd-cycle">deepseek-robin-lite cycle \
-  --continue-from dryamd-K9Q2X8 \
-  --data /path/to/D1_new_wet_data.csv</code></pre>
-          <button @click="copy(document.getElementById('cmd-cycle').textContent)" class="absolute top-3 right-3 px-3 py-1 rounded text-xs bg-slate-800 text-slate-300 hover:bg-slate-700 transition">
-            <span x-show="!copied">📋 复制</span><span x-show="copied" class="text-emerald-400">✓ 已复制</span>
-          </button>
-        </div>
-        <p class="text-sm text-slate-500 mt-3">系统自动：①读 Cycle 1 闭环+顶级候选 ②跑 cross_cycle_reflection ③走完 Round 1+闭环+Round 2 ④出新一波 experimental_recommendations.md</p>
-      </div>
-
-      <div x-show="tab==='list'" class="fade-in" x-data="copyable">
-        <p class="text-slate-600 dark:text-slate-400 mb-3">几个月后回来分不清哪个项目？一行命令：</p>
-        <div class="relative">
-          <pre class="bg-slate-900 text-emerald-400 code-block rounded-xl p-5 overflow-x-auto"><code>deepseek-robin-lite list-runs</code></pre>
-        </div>
-        <p class="text-sm text-slate-500 mt-3">输出示例：</p>
-        <pre class="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 code-block rounded-xl p-5 mt-2 overflow-x-auto">📂 robin_output 下的 runs（3 个，按更新时间倒序）:
-
-  dryamd-K9Q2X8  Cycle 3  2026-10-22  dry age-related macular degeneration
-  mash-P3RT7B    Cycle 2  2026-09-04  MASH liver fibrosis
-  lung-N5WD2K    Cycle 1  2026-08-12  IPF</pre>
-      </div>
-    </div>
-  </section>
-
-  <!-- RUN ID -->
-  <section id="runid">
-    <h2 class="text-3xl font-bold mb-6">🔑 RUN ID 多项目管理</h2>
-    <p class="text-slate-600 dark:text-slate-400 mb-6">
-      <strong>问题：</strong>几个月后多个项目并行，<code>deepseek_robin_lite_ui_2026-10-22_11-42-09</code> 这种长路径根本分不清。
-      <strong>方案：</strong>每个 run 自动获得一个短可记忆 ID。
-    </p>
-
-    <div class="grid md:grid-cols-3 gap-4 mb-6">
-      <div class="bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-950 dark:to-purple-950 rounded-xl p-6 border border-indigo-200 dark:border-indigo-800">
-        <div class="font-mono text-2xl mb-2 text-indigo-700 dark:text-indigo-300">dryamd-K9Q2X8</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400">dry AMD 项目</div>
-      </div>
-      <div class="bg-gradient-to-br from-pink-50 to-rose-50 dark:from-pink-950 dark:to-rose-950 rounded-xl p-6 border border-pink-200 dark:border-pink-800">
-        <div class="font-mono text-2xl mb-2 text-pink-700 dark:text-pink-300">mash-P3RT7B</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400">MASH 肝纤维化</div>
-      </div>
-      <div class="bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950 dark:to-teal-950 rounded-xl p-6 border border-emerald-200 dark:border-emerald-800">
-        <div class="font-mono text-2xl mb-2 text-emerald-700 dark:text-emerald-300">lung-N5WD2K</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400">IPF</div>
-      </div>
-    </div>
-
-    <h3 class="text-xl font-semibold mb-3">ID 格式</h3>
-    <pre class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5 mb-6 font-mono text-sm overflow-x-auto">&lt;label-slug&gt;-&lt;6-char base32&gt;
-       ↑              ↑
-   你的项目名       不撞 ID 后缀
-                  (去掉 0/O/1/I/L 易混字符)</pre>
-
-    <div class="grid sm:grid-cols-2 gap-4">
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-5 border border-slate-200 dark:border-slate-700">
-        <div class="text-emerald-500 font-bold mb-2">✓ 永久不变</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400">一个 run 从 Cycle 1 到 Cycle N 始终用同一 ID</div>
-      </div>
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-5 border border-slate-200 dark:border-slate-700">
-        <div class="text-emerald-500 font-bold mb-2">✓ 几乎不撞</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400">32⁶ ≈ 10 亿组合</div>
-      </div>
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-5 border border-slate-200 dark:border-slate-700">
-        <div class="text-emerald-500 font-bold mb-2">✓ 可复制</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400">双击即可全选；终端、UI、README 全部显示</div>
-      </div>
-      <div class="bg-white dark:bg-slate-800 rounded-xl p-5 border border-slate-200 dark:border-slate-700">
-        <div class="text-emerald-500 font-bold mb-2">✓ 一眼分辨</div>
-        <div class="text-sm text-slate-600 dark:text-slate-400">label 前缀即项目名</div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 输出 -->
-  <section id="output">
-    <h2 class="text-3xl font-bold mb-6">📁 输出文件结构</h2>
-    <p class="text-slate-600 dark:text-slate-400 mb-6">
-      <strong>双轨：</strong>每个 cycle 完整产物在 <code>cycle_N/</code> 下（演化历史），顶层文件指向最后一个 cycle（向后兼容 Robin schema）。
-    </p>
-    <pre class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5 code-block overflow-x-auto leading-relaxed">
-<span class="text-indigo-600 dark:text-indigo-400 font-bold">robin_output/</span>
-│
-├── <span class="text-pink-600 dark:text-pink-400">runs_index.json</span>                    <span class="text-slate-500">★ 全部 RUN ID → 元信息索引</span>
-│
-└── <span class="text-indigo-600 dark:text-indigo-400 font-bold">&lt;label&gt;_&lt;timestamp&gt;/</span>             ← 一个 run
-    ├── <span class="text-emerald-600 dark:text-emerald-400">RUN_ID</span>                      <span class="text-slate-500">★ 一行：dryamd-K9Q2X8</span>
-    ├── README.md                     <span class="text-slate-500">★ 顶部就是 RUN ID + 接力命令</span>
-    ├── <span class="text-emerald-600 dark:text-emerald-400">ROBIN_LITE_FULL_REPORT.md</span>   <span class="text-slate-500">★ 跨所有 cycle 最终整合</span>
-    ├── stage_done.json               <span class="text-slate-500">★ 嵌套 checkpoint</span>
-    ├── run_metrics.json              <span class="text-slate-500">★ token / cache 累计</span>
-    ├── run_provenance.json
-    │
-    ├── <span class="text-indigo-600 dark:text-indigo-400 font-bold">cycle_1/</span>                  <span class="text-slate-500">★ Cycle 1 完整产物</span>
-    │   ├── data_analysis/                    <span class="text-slate-500">← D₀</span>
-    │   ├── literature_strategy/
-    │   ├── candidate_hypotheses{,_experimental}/
-    │   ├── therapeutic_candidate_detailed_hypotheses{,_experimental}/
-    │   ├── therapeutic_candidate_literature_reviews{,_experimental}/
-    │   ├── ranked_therapeutic_candidates{,_experimental}.csv
-    │   ├── closed_loop/experimental_feedback_update.md
-    │   ├── <span class="text-emerald-600 dark:text-emerald-400">experimental_recommendations.md</span>  <span class="text-slate-500">★ "下一波湿实验单"</span>
-    │   └── cycle_1_summary.md
-    │
-    ├── <span class="text-indigo-600 dark:text-indigo-400 font-bold">cycle_2/</span>                  <span class="text-slate-500">★ Cycle 2 完整产物</span>
-    │   ├── <span class="text-pink-600 dark:text-pink-400">cross_cycle_reflection.md</span>     <span class="text-slate-500">★ Cycle 1→2 综合反思</span>
-    │   ├── data_analysis/                    <span class="text-slate-500">← D₁ 新湿实验数据</span>
-    │   └── ... (同 cycle_1)
-    │
-    ├── cycle_3/, cycle_4/, ...
-    │
-    └── <span class="text-slate-500">=== 顶层快照（双轨：=最后一个 cycle 的复制，Robin schema 对齐）===</span>
-        ├── candidate_hypotheses{,_experimental}/
-        ├── therapeutic_candidate_detailed_hypotheses{,_experimental}/
-        ├── ranked_therapeutic_candidates{,_experimental}.csv
-        ├── experimental_recommendations.md
-        └── ...</pre>
-  </section>
-
-  <!-- 安装 -->
-  <section id="install">
-    <h2 class="text-3xl font-bold mb-6">📦 安装</h2>
-    <div x-data="{ method: 'pipx' }">
-      <div class="flex gap-2 mb-4 border-b border-slate-200 dark:border-slate-700">
-        <button @click="method='pipx'" :class="method==='pipx' ? 'tab-active' : 'hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-4 py-2 rounded-t-lg font-medium transition">
-          推荐：pipx
-        </button>
-        <button @click="method='pip'" :class="method==='pip' ? 'tab-active' : 'hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-4 py-2 rounded-t-lg font-medium transition">
-          venv + pip
-        </button>
-        <button @click="method='zip'" :class="method==='zip' ? 'tab-active' : 'hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-4 py-2 rounded-t-lg font-medium transition">
-          只解压 zip
-        </button>
-      </div>
-
-      <div x-show="method==='pipx'" class="fade-in space-y-4">
-        <p class="text-slate-600 dark:text-slate-400">隔离 venv + 全局可用命令，<strong>推荐</strong>：</p>
-        <pre class="bg-slate-900 text-emerald-400 code-block rounded-xl p-5 overflow-x-auto">brew install pipx                  # 没装的话
-pipx install deepseek_robin_lite_v2.1.4_package/
-pipx inject deepseek-robin-lite socksio   # 如果有代理</pre>
-        <p class="text-sm text-slate-500">装好后到处可用：<code class="text-indigo-600 dark:text-indigo-400">deepseek-robin-lite-ui</code></p>
-      </div>
-
-      <div x-show="method==='pip'" class="fade-in space-y-4">
-        <p class="text-slate-600 dark:text-slate-400">在项目 venv 里装：</p>
-        <pre class="bg-slate-900 text-emerald-400 code-block rounded-xl p-5 overflow-x-auto">python -m venv .venv
-source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -r deepseek_robin_lite/requirements.txt
-python -m deepseek_robin_lite.ui</pre>
-      </div>
-
-      <div x-show="method==='zip'" class="fade-in space-y-4">
-        <p class="text-slate-600 dark:text-slate-400">同事拿到 zip，最简单：</p>
-        <pre class="bg-slate-900 text-emerald-400 code-block rounded-xl p-5 overflow-x-auto"># 1. 解压
-unzip deepseek_robin_lite_v2.1.4_package.zip
-cd deepseek_robin_lite_v2.1.4_package
-
-# 2. 装依赖
-pip install -r deepseek_robin_lite/requirements.txt
-
-# 3. 启动 UI（浏览器自动打开 http://127.0.0.1:7860）
-python -m deepseek_robin_lite.ui</pre>
-        <p class="text-sm text-slate-500">UI 顶部填自己的 DeepSeek API key 即可。不需要 .env，不需要环境变量。</p>
-      </div>
-    </div>
-  </section>
-
-  <!-- FAQ -->
-  <section id="faq">
-    <h2 class="text-3xl font-bold mb-6">❓ 常见问题</h2>
-    <div class="space-y-3" x-data="{ open: 1 }">
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===1 ? 0 : 1" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">跑一次完整 wet run 要多少钱？</span>
-          <span x-show="open!==1">▶</span><span x-show="open===1">▼</span>
-        </button>
-        <div x-show="open===1" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          按 DeepSeek 公开定价（v4-pro: input ¥1/M, output ¥2/M），wetrun7 实测 13M tokens ≈ <strong>¥14</strong>。
-          cache 命中后二次跑大概 ¥1 以内。
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===2 ? 0 : 2" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">Windows 上报 <code>FileNotFoundError: [Errno 2]</code>？</span>
-          <span x-show="open!==2">▶</span><span x-show="open===2">▼</span>
-        </button>
-        <div x-show="open===2" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          <strong>v2.1.2 起已修</strong>：Windows MAX_PATH=260 限制 + 长候选名导致写文件失败。
-          slugify 默认从 80 → 40 字符，<code>write_text</code> 自动加 <code>\\?\</code> 长路径前缀。
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===21 ? 0 : 21" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">Windows 启动 UI 报 <code>502 Gradio startup-events failed</code>？</span>
-          <span x-show="open!==21">▶</span><span x-show="open===21">▼</span>
-        </button>
-        <div x-show="open===21" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          <strong>v2.1.3 已修。</strong>Windows 系统代理（Clash / V2RayN / IE Proxy）把 <code>127.0.0.1</code> 也走代理，Gradio 启动后调自身健康检查被代理拦截返回 502。
-          v2.1.3 启动前自动把 <code>localhost/127.0.0.1/0.0.0.0/::1</code> 加到 <code>NO_PROXY</code> 和 <code>no_proxy</code>，<strong>不需要再手动 set 环境变量</strong>。
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===22 ? 0 : 22" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">Falcon 跑到一半 Python 进程"无声"消失了？</span>
-          <span x-show="open!==22">▶</span><span x-show="open===22">▼</span>
-        </button>
-        <div x-show="open===22" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          <strong>v2.1.3 已修。</strong>v2.1.2 之前一个 candidate 的 <code>search_abstracts</code> / <code>fetch_fulltext</code> 抛非 RuntimeError 异常（SOCKS 代理重置、PDF 解析挂等）会逃出 Falcon 阶段，进程退出。v2.1.3：
-          <ul class="list-disc pl-5 mt-2">
-            <li>每个 candidate / assay 用 <code>try/except Exception</code> 隔离，失败写 <code>*_FAILED.md</code> 占位<strong>继续下一个</strong></li>
-            <li>整 cycle 兜底，写 <code>cycle_failed.txt</code> 保留之前 cycle 产物</li>
-            <li><code>stage_done.json</code> 细到 candidate 粒度，rerun 时已完成的自动跳过<strong>不重消耗 token</strong></li>
-            <li>续跑：<code>cli cycle --continue-from &lt;RUN_ID&gt; --data D.csv</code></li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===3 ? 0 : 3" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">DeepSeek 连接经常断怎么办？</span>
-          <span x-show="open!==3">▶</span><span x-show="open===3">▼</span>
-        </button>
-        <div x-show="open===3" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          resilience layer 已处理：<code>httpx.TransportError</code> 自动重试，指数退避+jitter，单个 Falcon 失败转占位不杀整管线。
-          还连不上把 <code>--max-concurrent</code> 从 2 降到 1。
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===4 ? 0 : 4" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">检索到的引用是真实的吗？</span>
-          <span x-show="open!==4">▶</span><span x-show="open===4">▼</span>
-        </button>
-        <div x-show="open===4" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          <strong>是。</strong>所有 PMID/DOI 都来自 NCBI / Crossref / Semantic Scholar 实时检索；
-          <code>source_tier_audit.csv</code> 每条引用都能在 PubMed 点开。DeepSeek 写报告时未在检索结果里的 PMID/DOI 会被
-          <code>_drop_unverified_citations</code> 自动剥离。
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===5 ? 0 : 5" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">把包发给同事，他要做什么？</span>
-          <span x-show="open!==5">▶</span><span x-show="open===5">▼</span>
-        </button>
-        <div x-show="open===5" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          1. 解压 zip<br>
-          2. <code>pip install -r requirements.txt</code><br>
-          3. <code>python -m deepseek_robin_lite.ui</code><br>
-          4. 浏览器自动开 → 填他自己的 DeepSeek key。
-          <strong>不需要 .env、不需要环境变量。</strong>Key 只在他机器内存里。
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===6 ? 0 : 6" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">关掉浏览器后端会停吗？</span>
-          <span x-show="open!==6">▶</span><span x-show="open===6">▼</span>
-        </button>
-        <div x-show="open===6" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          不会。Pipeline 跑在后端 Python 线程里，浏览器只是看进度窗口。
-          关掉浏览器再打开同一 URL，进度会接着显示。
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open===7 ? 0 : 7" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <span class="font-medium">几个月后回来怎么找之前的 run？</span>
-          <span x-show="open!==7">▶</span><span x-show="open===7">▼</span>
-        </button>
-        <div x-show="open===7" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in">
-          <pre class="bg-slate-100 dark:bg-slate-900 rounded p-3 mt-2 text-xs">deepseek-robin-lite list-runs</pre>
-          按更新时间倒序列出所有 RUN ID + 疾病 + cycle 数。然后
-          <code>deepseek-robin-lite cycle --continue-from &lt;ID&gt; --data D_new.csv</code> 接力。
-        </div>
-      </div>
-
-    </div>
-  </section>
-
-  <!-- CHANGELOG -->
-  <section id="changelog">
-    <h2 class="text-3xl font-bold mb-6">📝 更新日志</h2>
-    <div class="space-y-3" x-data="{ open: 'v2.1.4' }">
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open==='v2.1.4' ? '' : 'v2.1.4'" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <div class="flex items-center gap-3">
-            <span class="font-mono text-indigo-600 dark:text-indigo-400 font-bold">v2.1.4</span>
-            <span class="text-sm text-slate-500">v2.1.3 后续 hotfix：candidates 串行化 + 全局错误日志</span>
-          </div>
-          <span x-show="open!=='v2.1.4'">▶</span><span x-show="open==='v2.1.4'">▼</span>
-        </button>
-        <div x-show="open==='v2.1.4'" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in space-y-2">
-          <ul class="list-disc pl-5 space-y-1">
-            <li><strong>🧵 Candidates / Assays detail 阶段改串行</strong>：v2.1.3 在 Windows + SOCKS 代理下 <code>ThreadPoolExecutor</code> 会在 candidate detail 阶段无声死锁（写好 8 个 prompt 后永远等不到 future，<code>detailed/</code> 目录是空的，<code>stage_done.json</code> 没标记，也没 <code>_FAILED.md</code>）。v2.1.4 改成串行 + per-call <code>try/except BaseException</code> + 进度 <code>(i/N)</code> 打印 + 失败 placeholder，永远进展</li>
-            <li><strong>📝 全局错误日志 <code>&lt;run_dir&gt;/debug/robin.log</code></strong>：新建 <code>debug_log.py</code>，所有 <code>except</code> 站点（candidates / assays / falcon / <code>call_deepseek</code> 重试 / <code>_mark_cycle_failed</code>）都写 type + message + 完整 traceback。启动时 print 日志路径，<code>cycle_failed.txt</code> 末尾也指向日志</li>
-            <li><strong>⏱️ <code>call_deepseek_many</code> 加 per-future 超时</strong>：每个 future 限时 <code>read_timeout × retries + 30s</code>，超时则 cancel + 串行重跑一次（ranking / literature 仍可并发，但不会再永远卡住）</li>
-            <li><strong>🚫 移除 v2.1.3 的 SIGINT/SIGTERM/SIGHUP/SIGBREAK signal handler</strong>：在 Windows 多线程下不稳，反而是问题来源；仅保留 <code>atexit</code> flush</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open==='v2.1.3' ? '' : 'v2.1.3'" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <div class="flex items-center gap-3">
-            <span class="font-mono text-indigo-600 dark:text-indigo-400 font-bold">v2.1.3</span>
-            <span class="text-sm text-slate-500">Windows 代理 + Falcon 三层兜底（必升）</span>
-          </div>
-          <span x-show="open!=='v2.1.3'">▶</span><span x-show="open==='v2.1.3'">▼</span>
-        </button>
-        <div x-show="open==='v2.1.3'" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in space-y-2">
-          <ul class="list-disc pl-5 space-y-1">
-            <li><strong>🌐 Windows 代理自动绕过</strong>：UI 启动前把 <code>localhost/127.0.0.1</code> 加进 <code>NO_PROXY</code>，不再 Gradio 502 启动失败</li>
-            <li><strong>🛡️ Falcon 三层兜底</strong>：
-              <ul class="list-disc pl-5 mt-1">
-                <li>Section 级：<code>except Exception</code>（之前只抓 RuntimeError，httpx/parse 异常逃出），失败写 <code>[Section unavailable]</code> 占位</li>
-                <li>Candidate / Assay 级：单候选 <code>_retrieve_evidence</code> / 任何 step 抛异常 → 写 <code>_FAILED.md</code> 占位，<strong>下一个继续</strong></li>
-                <li>Cycle 级：整 cycle 失败 → 写 <code>cycle_failed.txt</code>，保留之前 cycle 全部产物</li>
-              </ul>
-            </li>
-            <li><strong>💾 Candidate-level resume</strong>：<code>stage_done.json</code> 细到 <code>cycle_N.round_N.falcon_candidates.candidate_NN</code>，rerun 时已完成 candidate <strong>跳过</strong>不重消耗 token</li>
-            <li><strong>🔁 metrics 持久化保证</strong>：<code>atexit</code> + <code>SIGTERM/SIGINT</code> handler，进程异常退出 / 外部 kill 都 flush metrics（之前 <code>failures</code> 永远是 0）</li>
-            <li>所有 <code>except RuntimeError</code> 全量替换为 <code>except Exception</code>（15 处，覆盖 analyses/candidates/assays/closed_loop/falcon/llm/literature/runner）</li>
-            <li>README 标题字符串与 <code>VERSION</code>/<code>pyproject.toml</code> 同步为 v2.1.3</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open==='v2.1.2' ? '' : 'v2.1.2'" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <div class="flex items-center gap-3">
-            <span class="font-mono text-indigo-600 dark:text-indigo-400 font-bold">v2.1.2</span>
-            <span class="text-sm text-slate-500">Windows MAX_PATH 长路径修复</span>
-          </div>
-          <span x-show="open!=='v2.1.2'">▶</span><span x-show="open==='v2.1.2'">▼</span>
-        </button>
-        <div x-show="open==='v2.1.2'" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in space-y-2">
-          <ul class="list-disc pl-5 space-y-1">
-            <li><code>slugify</code> 默认 80 → 40 字符</li>
-            <li><code>write_text</code> 自动 <code>mkdir parents</code> + Windows <code>\\?\</code> 长路径前缀</li>
-            <li>不需要用户改注册表 <code>LongPathsEnabled</code></li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open==='v2.1.1' ? '' : 'v2.1.1'" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <div class="flex items-center gap-3">
-            <span class="font-mono text-indigo-600 dark:text-indigo-400 font-bold">v2.1.1</span>
-            <span class="text-sm text-slate-500">RUN ID + 多项目管理</span>
-          </div>
-          <span x-show="open!=='v2.1.1'">▶</span><span x-show="open==='v2.1.1'">▼</span>
-        </button>
-        <div x-show="open==='v2.1.1'" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in space-y-2">
-          <ul class="list-disc pl-5 space-y-1">
-            <li>每个 run 自动生成 <code>&lt;label&gt;-&lt;6char base32&gt;</code> 短 ID</li>
-            <li>新 CLI 子命令 <code>list-runs</code></li>
-            <li><code>cli cycle --continue-from</code> 接 ID 或路径</li>
-            <li>UI 顶部 RUN ID 显示 + 最近 runs 表格</li>
-            <li><code>runs_index.json</code> 跨项目索引</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open==='v2.1.0' ? '' : 'v2.1.0'" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <div class="flex items-center gap-3">
-            <span class="font-mono text-indigo-600 dark:text-indigo-400 font-bold">v2.1.0</span>
-            <span class="text-sm text-slate-500">Cycle/Round 嵌套 + 双轨输出</span>
-          </div>
-          <span x-show="open!=='v2.1.0'">▶</span><span x-show="open==='v2.1.0'">▼</span>
-        </button>
-        <div x-show="open==='v2.1.0'" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in space-y-2">
-          <ul class="list-disc pl-5 space-y-1">
-            <li>Cycle = 一次有新湿实验数据的外环</li>
-            <li>Round = cycle 内 LLM 自我反思（固定 2 轮）</li>
-            <li>新 prompt <code>cross_cycle_reflection</code> + <code>experimental_recommendations</code></li>
-            <li>新 CLI 子命令 <code>cycle</code> + UI 「启动下一个 Cycle」区</li>
-            <li>双轨输出：<code>cycle_N/</code> 全历史 + 顶层快照（Robin schema）</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <button @click="open = open==='v2.0.0' ? '' : 'v2.0.0'" class="w-full text-left px-5 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-          <div class="flex items-center gap-3">
-            <span class="font-mono text-indigo-600 dark:text-indigo-400 font-bold">v2.0.0</span>
-            <span class="text-sm text-slate-500">首个 Robin-quality 发布版</span>
-          </div>
-          <span x-show="open!=='v2.0.0'">▶</span><span x-show="open==='v2.0.0'">▼</span>
-        </button>
-        <div x-show="open==='v2.0.0'" class="px-5 pb-4 text-slate-600 dark:text-slate-400 fade-in space-y-2">
-          <ul class="list-disc pl-5 space-y-1">
-            <li>Web UI（Gradio）+ API Key 表单</li>
-            <li>真实 PubMed/Crossref/S2 检索（替代 v1 伪综述）</li>
-            <li>Falcon 章节分段生成 + APA References</li>
-            <li>Per-query 叙述性文献综述（~1000 词）</li>
-            <li>JSONL 流式 + Resilience Layer + 完整测试</li>
-          </ul>
-        </div>
-      </div>
-
-    </div>
-  </section>
-
-  <footer class="border-t border-slate-200 dark:border-slate-700 pt-8 mt-16 text-center text-sm text-slate-500">
-    <p>DeepSeek Robin-lite v2.1.4 · 2026-05-27</p>
-    <p class="mt-2">灵感来自 <a href="https://github.com/Future-House/robin" class="text-indigo-600 dark:text-indigo-400 hover:underline">Robin</a> (FutureHouse) · 引擎 DeepSeek v4-pro</p>
-    <p class="mt-2">检索：NCBI · Crossref · Semantic Scholar · Europe PMC · Unpaywall · bioRxiv</p>
-  </footer>
-
-  </main>
+<main>
+<section id="overview">
+  <h1>DeepSeek Robin-lite</h1>
+  <p>先和 Agent 讨论研究问题，再切换到「深度研究」查文献、核对引用和比较候选假设。完成后，可在原对话里追问报告，也可以上传新数据继续研究。</p>
+  <p><strong class="warn">网页和命令行默认真实调用 Qoder，两个 Notebook 默认离线。</strong>没有 Qoder 可在网页里<a href="#models">接入自己的模型</a>。首次试用可在右上角「研究设置」打开「离线演练」，或运行<a href="#cli">命令行离线示例</a>。</p>
+</section>
+<section id="install">
+  <h2>安装</h2>
+  <p>推荐 Python 3.12，最低 3.11。在 <code>deepseek_robin_lite/</code> 的上一级目录打开终端。</p>
+  <pre><code>python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ./deepseek_robin_lite
+python -m deepseek_robin_lite.cli --help</code></pre>
+  <p>Windows PowerShell 将前两行换成 <code>py -3.12 -m venv .venv</code> 和 <code>.\.venv\Scripts\Activate.ps1</code>。</p>
+</section>
+<section id="quickstart">
+  <h2>打开本机 Agent</h2>
+  <pre><code>python -m deepseek_robin_lite.ui --port 7860</code></pre>
+  <p>打开 <a href="http://127.0.0.1:7860">http://127.0.0.1:7860</a>，在左侧新建对话、从顶部选择<a href="#models">模型</a>。输入框旁可添加附件和切换模式。</p>
+  <ul>
+    <li><strong>对话：</strong>适合讨论问题、解读本次附件或追问已有报告。回答逐段显示，点方块可停止生成。模型只收到部分历史、报告和附件节选，不会联网检索文献或核验 DOI。</li>
+    <li><strong>深度研究：</strong>输入研究目标，按需添加「参考资料」和「实验数据」。先前用于聊天的附件要重新添加。FCS 只能作为深度研究的实验数据上传。右上角「研究设置」可调整 DOI 校验、检索和排名参数。</li>
+  </ul>
+  <p>研究完成后可查看、下载报告和研究文件。追问时选「对话」；要开下一轮，选「深度研究」并添加新的实验数据。若研究失败，重试会自动沿用原模型和原模式，无需添加附件。换研究问题或切换离线与正式研究时，请新建对话。</p>
+  <p>左侧可搜索或打开最近对话，或从「研究档案」导入当前输出目录下有完整记录的研究。默认网页由 FastAPI 提供；在启动命令后加 <code>--classic</code> 可使用旧版 Gradio 表单。</p>
+</section>
+<section id="models">
+  <h2>模型接入</h2>
+  <p>网页默认使用本机 Qoder。确认材料已脱敏并检查用量预算：所选服务会收到问题、近期对话、证据片段和数据摘要等，文献检索还会访问外部数据库。</p>
+  <h3>个人 API 或 WorkBuddy 反代</h3>
+  <p>这两种接入适用于网页 Agent 的对话和深度研究。打开侧栏「模型接入」或顶部模型菜单，选「个人 API」或「WorkBuddy 反代」。两者都需要已授权、兼容 OpenAI Chat Completions 的服务。</p>
+  <ul>
+    <li><strong>Base URL：</strong>接口根地址，例如 <code>https://api.example.com/v1</code>。远程须用 HTTPS，只有本机回环地址可用 HTTP。本机端口 <code>8788</code> 留给 Qoder。</li>
+    <li><strong>模型 ID 和 API Key：</strong>填写服务商或网关提供的模型标识和密钥。核对地址后点「测试并使用」，会发送一次可能计费的简短模型请求。</li>
+    <li><strong>WorkBuddy 账号：</strong>登录可选，仅用于显示昵称，无法代替网关密钥。应用注册和回调配置见<a href="DEEPSEEK_ROBIN_LITE_GUIDE.md">详细指南第 1 节</a>与 <a href="https://open.workbuddy.cn/docs/openapi">WorkBuddy 授权说明</a>。</li>
+  </ul>
+  <p>每个本机服务只保留一组外部接入，密钥仅存于服务内存，点「清除」或停止服务即失效。关闭网页不会清除密钥，请勿与他人共用服务。重启后用原地址和模型 ID 重新接入，可换用新密钥并继续旧对话。切换服务或外部模型时请新建对话。</p>
+  <h3>本机 Qoder</h3>
+  <p>CLI、Notebook 和经典 Gradio 的正式运行都需要 Qoder。若已配置并登录，且代理项目与仓库同级，请从仓库根目录另开终端检查代理。仅在服务未运行时执行 <code>npm start</code>。</p>
+  <pre><code>cd ../qoder_fandai
+npm run status</code></pre>
+  <p>代理项目与仓库不在同一级时，在运行 Robin-lite 的终端将 <code>QODER_HOME</code> 指向代理项目目录。程序自动读取对应凭证。Qoder 入口固定为 <code>http://127.0.0.1:8788/v1</code>。</p>
+  <table>
+    <thead><tr><th scope="col">网页选项</th><th scope="col">CLI / Notebook</th><th scope="col">代理 ID</th></tr></thead>
+    <tbody>
+      <tr><td>DeepSeek（默认）</td><td><code>deepseek</code></td><td><code>dmodel</code></td></tr>
+      <tr><td>Kimi</td><td><code>kimi</code></td><td><code>kmodel_latest</code></td></tr>
+      <tr><td>GLM</td><td><code>glm</code></td><td><code>gmodel</code></td></tr>
+      <tr><td>MiniMax</td><td><code>minimax</code></td><td><code>mmodel</code></td></tr>
+    </tbody>
+  </table>
+  <p>模型版本以代理当前目录为准。</p>
+</section>
+<section id="notebook">
+  <h2>JupyterLab</h2>
+  <pre><code>python -m pip install -e "./deepseek_robin_lite[notebook]"
+jupyter lab</code></pre>
+  <p>从 JupyterLab 左侧打开 <code>deepseek_robin_lite/notebooks/</code> 下的<a href="notebooks/deepseek_robin_lite_demo.ipynb">示例</a>或<a href="notebooks/deepseek_robin_lite_agent.ipynb">自主研究模板</a>。在参数格设置 <code>MODEL = "glm"</code> 等选项。真实运行需将 <code>DRY_RUN</code> 改为 <code>False</code>，再从参数格开始依次重跑。</p>
+</section>
+<section id="cli">
+  <h2>命令行离线示例</h2>
+  <p>示例包括<a href="examples/dry_amd_demo_context.md">背景说明</a>和<a href="examples/dry_amd_experimental_results.csv">模拟数据表</a>。保留 <code>--dry-run</code>，无需启动 Qoder，也不会访问文献服务。</p>
+  <pre><code>python -m deepseek_robin_lite.cli run \
+  --goal "比较 dry AMD 中不同机制的证据与局限" \
+  --disease "dry AMD" \
+  --evidence-file deepseek_robin_lite/examples/dry_amd_demo_context.md \
+  --data deepseek_robin_lite/examples/dry_amd_experimental_results.csv \
+  --output-base-dir deepseek_robin_lite/examples/demo_output \
+  --output-label amd_offline \
+  --dry-run</code></pre>
+  <p>离线报告不能用于科研结论。要用 Kimi 正式运行，将 <code>--dry-run</code> 换成 <code>--model kimi</code>，标签改为 <code>amd_live</code>。</p>
+</section>
+<section id="output">
+  <h2>核对结果</h2>
+  <p>默认输出根目录是 <code>robin_output/</code>。启动 Agent 时可用 <code>--output-base-dir</code> 指定其他目录，例如上面示例的 <code>deepseek_robin_lite/examples/demo_output/</code>。</p>
+  <p>对话记录存放在输出根目录的 <code>.agent/threads/</code>，上传原件存放在 <code>.agent/uploads/</code>。<strong>删除对话不会删除研究目录或上传原件。</strong>每个研究项目都有独立的 <code>RUN_ID</code>。</p>
+  <ul>
+    <li><strong>先看状态：</strong><code>cycle_N/status.json</code> 记录模式和状态，<code>manifest.json</code> 保存本轮配置和输入摘要。顶层 <code>ROBIN_LITE_FULL_REPORT.md</code> 对应最近一次成功运行。</li>
+    <li><strong>核查引用：</strong>到 <code>cycle_N/literature_strategy/</code>，先看 <code>source_registry.json</code> 和 <code>source_tier_audit.csv</code>，再看 <code>doi_validation_report.json</code> 与 <code>citation_audit/</code>。题名和 DOI 对得上，仍要读原文判断它是否支持具体结论。</li>
+    <li><strong>比较前后变化：</strong>查看 <code>cycle_N/rankings/</code>、<code>cycle_N/closed_loop/</code> 和后续轮次的 <code>cross_cycle_reflection.md</code>。同一批数据触发的 Round 2 属于复评，不算新的独立实验。</li>
+  </ul>
+</section>
+<section id="runid">
+  <h2>恢复失败任务，或添加新数据</h2>
+  <p>使用个人 API 或 WorkBuddy 反代时，请通过网页恢复原接入并继续研究。以下命令用于 Qoder 项目。在原输出根目录查找项目，将 <code>RUN_ID</code> 替换成实际编号或该项目的完整路径。</p>
+  <pre><code>python -m deepseek_robin_lite.cli list-runs --output-base-dir deepseek_robin_lite/examples/demo_output</code></pre>
+  <p><strong>失败后恢复原轮：</strong>先检查 <code>debug/robin.log</code>，确认旧进程已停止。沿用原输入、配置、模型和模式，不提交新数据。命令行默认沿用上一轮模型，网页上请选回原模型。离线示例的恢复命令：</p>
+  <pre><code>python -m deepseek_robin_lite.cli cycle --continue-from RUN_ID \
+  --output-base-dir deepseek_robin_lite/examples/demo_output --dry-run</code></pre>
+  <p><strong>运行已完成：</strong>新一轮需要新数据。例如，默认根目录下、使用 GLM 的真实项目：</p>
+  <pre><code>python -m deepseek_robin_lite.cli cycle --continue-from RUN_ID --model glm --data D1.csv</code></pre>
+  <p>模拟与真实模式不能混用。旧项目如果缺少本版运行清单，请新建 <code>run</code>；历史报告未重新核验。</p>
+</section>
+<footer>参数说明、证据范围与常见问题见<a href="DEEPSEEK_ROBIN_LITE_GUIDE.md">使用指南</a>。</footer>
+</main>
 </div>
-
 </body>
 </html>

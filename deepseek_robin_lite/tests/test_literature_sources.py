@@ -182,7 +182,7 @@ def test_fetch_fulltext_uses_europepmc_when_pmc_oa_empty(tmp_path, monkeypatch):
     assert "EuropePMC full text body" in result.text
 
 
-def test_fetch_fulltext_unpaywall_chain(tmp_path, monkeypatch):
+def test_unpaywall_landing_page_is_not_a_pdf(tmp_path, monkeypatch):
     def fake_get(url, params=None, headers=None):
         if "europepmc.org" in url:
             return None
@@ -199,5 +199,5 @@ def test_fetch_fulltext_unpaywall_chain(tmp_path, monkeypatch):
     monkeypatch.setattr(ls, "_safe_get", fake_get)
     paper = Paper(doi="10.0004/test")
     result = fetch_fulltext(paper, cache_dir=tmp_path, email="x@example.org")
-    assert result.tier == "unpaywall_pdf"
-    assert "HTML body" in result.text
+    assert result.tier == "metadata_only"
+    assert result.text == ""

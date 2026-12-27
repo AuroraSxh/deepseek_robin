@@ -12,6 +12,7 @@ from typing import Any
 
 from openai import OpenAI
 
+from deepseek_robin_lite.citation_audit import audit_downstream
 from deepseek_robin_lite.configuration import DeepSeekSettings, RobinLiteConfiguration
 from deepseek_robin_lite.evidence import EvidenceStore
 from deepseek_robin_lite.llm import call_deepseek
@@ -28,9 +29,9 @@ This run approximates Robin's multi-agent experimental loop with three local rol
 
 | Robin role | Original capability | DeepSeek Robin-lite approximation | Evidence boundary |
 |---|---|---|---|
-| Crow/Falcon-like literature and candidate agent | Literature search, candidate generation, detailed reports | DeepSeek generates search plans and hypotheses using local evidence plus Crossref source tables | Crossref proves records/DOIs exist; claims still need user review |
+| Crow/Falcon-like literature and candidate agent | Literature search, candidate generation, detailed reports | The selected model generates search plans and hypotheses using local evidence plus Crossref source tables | Identifier checks do not prove support for a claim |
 | Finch-like experimental data agent | Edison-backed analysis of flow cytometry, RNA-seq, and other experimental data | Local tabular summaries detect RNA-seq/flow/screen-like results and identify high-signal rows, effect directions, and statistical columns | Raw FCS/count-matrix reanalysis is not claimed unless the user provides processed tables |
-| Closed-loop hypothesis update agent | Use experimental results to update the next round of hypotheses | DeepSeek receives candidate rankings, assay plans, and local experimental summaries, then promotes/demotes/retire hypotheses and proposes next experiments | Updates are constrained by the provided data summaries and local evidence |
+| Closed-loop hypothesis update agent | Use experimental results to update the next round of hypotheses | The selected model receives candidate rankings, assay plans, and local experimental summaries, then promotes/demotes/retire hypotheses and proposes next experiments | Updates are constrained by the provided data summaries and local evidence |
 
 The point is not to pretend Edison exists locally. The point is to preserve the scientific loop:
 
@@ -100,13 +101,8 @@ def generate_experimental_feedback(
         assay_rankings=assay_rankings,
     )
     write_text(run_dir / "prompts" / "closed_loop_experimental_feedback.md", prompt)
-    try:
-        feedback = call_deepseek(client, settings, prompt)
-    except Exception as exc:  # noqa: BLE001 v2.1.3 wider net
-        feedback = (
-            "# Closed-loop feedback unavailable\n\n"
-            f"DeepSeek call failed after retries: {exc}\n"
-        )
+    feedback = call_deepseek(client, settings, prompt, dry_run_response="# Dry run: feedback")
+    feedback = audit_downstream(feedback, run_dir, config, "experimental_feedback")
     config.experimental_feedback_context = feedback
     write_text(closed_loop_dir / "experimental_feedback_update.md", feedback)
 

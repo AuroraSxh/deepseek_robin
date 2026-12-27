@@ -2,42 +2,37 @@
 
 from __future__ import annotations
 
-import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
-
-
-DEFAULT_BASE_URL = "https://api.deepseek.com"
-DEFAULT_MODEL = "deepseek-v4-pro"
+from .connections import ApiConnection
+from .qoder import BASE_URL, normalize_model
 
 
 @dataclass
 class DeepSeekSettings:
-    """DeepSeek API and retry settings."""
+    """Use local Qoder by default. Credentials never come from a saved manifest."""
 
-    api_key: str | None = None
-    model: str = field(default_factory=lambda: os.getenv("DEEPSEEK_MODEL", DEFAULT_MODEL))
-    base_url: str = field(default_factory=lambda: os.getenv("DEEPSEEK_BASE_URL", DEFAULT_BASE_URL))
-    temperature: float = 0.2
+    model: str = "deepseek"
+    base_url: str = BASE_URL
     max_tokens: int = 4096
-    timeout: float = 120.0
-    # P2-7: split connect/read/long-read timeouts so synthesis calls do not
-    # share the same budget as quick handshake/retry attempts.
-    connect_timeout: float = 10.0
-    read_timeout: float | None = None
-    long_read_timeout: float = 180.0
-    write_timeout: float = 30.0
-    pool_timeout: float = 10.0
-    retries: int = 3
-    retry_sleep_seconds: float = 4.0
     dry_run: bool = False
     cache_enabled: bool = True
     cache_dir: str | Path = ".deepseek_robin_lite_cache"
-    max_concurrent_requests: int = 4
-    seed: int | None = 42
-    stream_long_outputs: bool = True
-    long_output_token_threshold: int = 3000
-    metrics_path: str | Path | None = None
+    max_concurrent_requests: int = 2
+    seed: int | None = 42  # Local pair sampling only, not sent to Qoder.
+    connection: ApiConnection | None = field(default=None, repr=False)
+
+    def validate(self) -> None:
+        if self.connection is not None:
+            self.model = self.connection.model
+            self.base_url = self.connection.base_url
+        else:
+            self.model = normalize_model(self.model)
+            if self.base_url != BASE_URL:
+                raise ValueError(f"Only the local Qoder endpoint {BASE_URL} is supported")
+        if self.max_tokens < 1 or not 1 <= self.max_concurrent_requests <= 4:
+            raise ValueError("max_tokens must be positive and max_concurrent_requests must be 1-4")
 
 
 @dataclass
@@ -88,6 +83,7 @@ class RobinLiteConfiguration:
     literature_email: str = ""
     literature_cache_dir: str = ".deepseek_robin_lite_cache/literature"
     fulltext_max_chars: int = 60000
+    literature_context_chars: int = 48000
     use_fulltext_round2: bool = True
 
     # P1-4: Falcon-style per-candidate sub-queries.
@@ -146,3 +142,11 @@ class RobinLiteConfiguration:
             raise ValueError("falcon_subqueries cannot be negative")
         if self.fulltext_max_chars < 1000:
             raise ValueError("fulltext_max_chars must be at least 1000")
+        if self.literature_context_chars < 1000 or self.falcon_per_subquery_top_k < 1:
+            raise ValueError("literature_context_chars must be >= 1000 and falcon_per_subquery_top_k >= 1")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+\.json", self.stage_checkpoint_filename):
+            raise ValueError("stage_checkpoint_filename must be a simple JSON filename")
+        if self.stage_checkpoint_filename.lower() in {"run_provenance.json", "run_metrics.json", "runs_index.json"}:
+            raise ValueError("stage_checkpoint_filename conflicts with a reserved run file")
+        if not re.fullmatch(r"_[A-Za-z0-9_-]+", self.round_2_suffix):
+            raise ValueError("round_2_suffix must start with _ and contain only letters, digits, _ or -")

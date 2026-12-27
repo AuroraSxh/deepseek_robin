@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Robin Lite</title>
+  <link rel="icon" href="/static/robin.png">
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/vendor/lib.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <div id="shade" hidden></div>
+  <aside id="sidebar" aria-label="会话导航">
+    <header>
+      <span class="brand"><i data-icon="feather" data-size="22"></i>Robin<span>Lite</span></span>
+      <button class="icon" id="collapse" title="收起侧栏" data-icon="panel-left-close" data-size="19"></button>
+    </header>
+    <nav>
+      <button class="primary" id="new"><i data-icon="plus" data-size="20"></i>新建对话</button>
+      <button id="search"><i data-icon="search"></i>搜索对话</button>
+      <button id="archive"><i data-icon="library-big"></i>研究档案</button>
+      <button id="access"><i data-icon="network"></i>模型接入</button>
+    </nav>
+    <h2>最近对话</h2>
+    <div id="history"></div>
+    <footer>
+      <span id="workspace" data-icon="laptop" data-size="19"></span>
+      <div>本地工作区<small id="connection" role="status">正在连接</small></div>
+      <button class="icon" id="settings" title="设置" data-icon="settings" data-size="19"></button>
+    </footer>
+  </aside>
+  <main class="empty">
+    <header class="topbar">
+      <button class="icon" id="expand" title="展开侧栏" data-icon="panel-left-open" data-size="20"></button>
+      <div class="popover">
+        <button id="model" aria-expanded="false" aria-controls="models" title="选择模型"></button>
+        <div class="menu" id="models" hidden></div>
+      </div>
+      <button class="badge" id="simulation" title="修改运行模式" hidden>离线演练</button>
+      <div class="spacer"></div>
+      <button id="results" title="查看研究文件" hidden><i data-icon="folder-open"></i><span>研究文件</span></button>
+      <button id="preferences" title="研究设置"><i data-icon="sliders-horizontal" data-size="17"></i><span>研究设置</span></button>
+      <button class="icon" id="mobile-new" title="新建对话" data-icon="square-pen" data-size="19"></button>
+    </header>
+    <section id="transcript" aria-label="对话内容" tabindex="-1">
+      <div class="column">
+        <div id="messages"></div>
+        <div id="activity" role="status"></div>
+      </div>
+    </section>
+    <div id="start">
+      <img src="/static/robin.png" alt="" width="1984" height="793">
+      <h1>今天想研究什么？</h1>
+    </div>
+    <div class="column" id="composer">
+      <button id="bottom" class="icon" title="回到最新消息" data-icon="arrow-down" hidden></button>
+      <form id="prompt">
+        <div id="attachments"></div>
+        <textarea id="question" rows="2" aria-label="研究问题" maxlength="50000" placeholder="提出问题，或描述你的研究目标…"></textarea>
+        <div class="tools">
+          <div class="popover">
+            <button id="add" type="button" class="icon" title="添加附件" data-icon="paperclip" data-size="20" aria-expanded="false" aria-controls="upload"></button>
+            <div class="menu" id="upload" hidden>
+              <button type="button" data-kind="evidence"><i data-icon="file-text"></i><span>参考资料<small>PDF、TXT、MD、JSON、CSV、TSV</small></span></button>
+              <button type="button" data-kind="data"><i data-icon="table-2"></i><span>实验数据<small>CSV、TSV、FCS</small></span></button>
+            </div>
+          </div>
+          <input type="file" id="evidence" accept=".pdf,.txt,.md,.json,.csv,.tsv" multiple hidden>
+          <input type="file" id="data" accept=".csv,.tsv,.fcs" multiple hidden>
+          <div class="divider"></div>
+          <div class="modes" role="group" aria-label="对话模式">
+            <button type="button" data-mode="chat" aria-pressed="true"><i data-icon="message-circle" data-size="16"></i>对话</button>
+            <button type="button" data-mode="research" aria-pressed="false"><i data-icon="telescope" data-size="17"></i>深度研究</button>
+          </div>
+          <button id="send" title="发送" type="submit" disabled data-icon="arrow-up" data-size="22"></button>
+          <button id="stop" title="停止生成" type="button" data-icon="square" data-size="14" hidden></button>
+        </div>
+      </form>
+      <div id="starters">
+        <button data-starter="请帮我梳理以下主题的文献，区分主要共识、争议和证据缺口：" data-target="research"><i data-icon="book-open"></i>文献综述</button>
+        <button data-starter="基于下面的观察，哪些假设可能解释它？请列出各自可检验的预测："><i data-icon="lightbulb"></i>提出假设</button>
+        <button data-starter="请帮我分析以下数据，指出主要趋势和潜在的混杂因素："><i data-icon="chart-column"></i>数据分析</button>
+        <button data-starter="请帮我评估以下研究问题的实验设计，重点关注对照、偏倚和结果解释："><i data-icon="flask-conical"></i>实验设计</button>
+      </div>
+    </div>
+    <footer>Robin 生成的内容可能有误，请核对重要信息</footer>
+  </main>
+  <dialog id="modal" aria-labelledby="caption">
+    <header><h2 id="caption"></h2><button class="icon" title="关闭" id="close" data-icon="x" data-size="20"></button></header>
+    <div id="body"></div>
+  </dialog>
+  <template id="access-form">
+    <div class="modes" id="sources" role="group" aria-label="接入类型">
+      <button data-source="external">个人 API</button>
+      <button data-source="workbuddy">WorkBuddy 反代</button>
+    </div>
+    <div class="service" id="connected" hidden>
+      <div class="label"></div>
+      <button type="button" id="disconnect" class="danger">清除</button>
+    </div>
+    <form id="credentials" autocomplete="off">
+      <div class="fields">
+        <label class="wide">接口地址 · Base URL
+          <input type="url" name="base_url" required maxlength="1024" spellcheck="false" autocapitalize="off">
+        </label>
+        <label class="wide">模型 ID
+          <input name="model" required maxlength="160" placeholder="填写服务商提供的模型名" spellcheck="false" autocapitalize="off">
+        </label>
+        <label class="wide">API Key
+          <input type="password" name="api_key" required maxlength="2048" placeholder="仅用于此接口" autocomplete="new-password">
+        </label>
+      </div>
+      <p>仅支持兼容 OpenAI Chat Completions 的接口。测试会发送一次简短请求，可能计费。密钥保留在本机内存中，清除或关闭服务后失效。</p>
+      <footer>
+        <button type="button" id="local">本机 Qoder</button>
+        <button class="primary" id="connect">测试并使用</button>
+      </footer>
+    </form>
+    <section id="account" hidden>
+      <div class="service">
+        <div class="label">WorkBuddy 账号<small id="nickname"></small></div>
+        <button id="login">登录</button>
+        <a id="register" href="https://open.workbuddy.cn/docs/third-party-app" target="_blank" rel="noreferrer" hidden>注册应用</a>
+      </div>
+      <p>账号授权只读取昵称。使用反代仍需独立的接口地址和密钥。</p>
+      <form id="callback" autocomplete="off" hidden>
+        <label>授权后的完整回调地址<input type="password" id="redirect" required maxlength="4000" autocomplete="off"></label>
+        <button>完成登录</button>
+      </form>
+    </section>
+  </template>
+  <template id="config">
+    <form id="params">
+      <div class="fields">
+        <label class="wide check">离线演练<input name="dry_run" type="checkbox" role="switch"></label>
+        <label class="wide">研究领域或疾病<input name="disease_name" maxlength="200" placeholder="可选"></label>
+        <label class="wide">候选生成目标<input name="candidate_generation_goal" maxlength="2000" placeholder="可选"></label>
+        <label>检索问题数<input type="number" name="literature_query_count" min="1" max="20" required></label>
+        <label>候选数量<input type="number" name="candidate_count" min="1" max="30" required></label>
+        <label>实验方案数<input type="number" name="assay_count" min="1" max="15" required></label>
+        <label>排序比较次数<input type="number" name="ranking_pair_count" min="1" max="300" required></label>
+        <label class="wide check">校验 DOI<input name="validate_dois" type="checkbox" role="switch"></label>
+        <label class="wide check">第二轮研究<input name="round_2_enabled" type="checkbox" role="switch"></label>
+        <label class="wide check">第二轮读取全文<input name="use_fulltext_round2" type="checkbox" role="switch"></label>
+        <details class="wide">
+          <summary>高级设置</summary>
+          <div class="fields">
+            <label>子查询数<input type="number" name="falcon_subqueries" min="0" max="10" required></label>
+            <label>每个子查询的文献数<input type="number" name="falcon_per_subquery_top_k" min="1" max="10" required></label>
+            <label>回答长度上限 (tokens)<input type="number" name="max_tokens" min="1500" max="8000" required></label>
+            <label>并发请求数<input type="number" name="max_concurrent_requests" min="1" max="4" required></label>
+            <label>报告语言<select name="language"><option>简体中文</option><option>English</option></select></label>
+            <label>输出目录标签<input name="output_label" maxlength="48" pattern="[\p{L}\p{N}_ \-]+" title="字母、汉字、数字、空格、下划线或连字符" required></label>
+            <label class="wide">文献数据库联系邮箱<input type="email" name="literature_email" placeholder="可选"></label>
+          </div>
+        </details>
+      </div>
+      <footer><button id="reset" type="button">恢复默认</button><button class="primary">保存设置</button></footer>
+    </form>
+  </template>
+  <div id="notice" role="alert" hidden></div>
+</body>
+</html>

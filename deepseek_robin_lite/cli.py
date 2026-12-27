@@ -1,6 +1,6 @@
-"""Command-line entry point for DeepSeek Robin-lite (v2.1.0).
+"""Command-line entry point for Robin-lite via local Qoder.
 
-Two subcommands:
+Examples:
 
     # 1. 新建 run，跑 Cycle 1（D0 可选）
     python -m deepseek_robin_lite.cli run \
@@ -9,39 +9,58 @@ Two subcommands:
         --data /abs/path/to/D0.csv \
         --email researcher@example.org
 
-    # 2. 在已有 run_dir 起 Cycle N+1（必须有新湿实验数据）
-    python -m deepseek_robin_lite.cli cycle \
-        --continue-from /abs/path/to/robin_output/<label>_<timestamp> \
-        --data /abs/path/to/D1.csv
+    # 2. 恢复未完成的一轮；已完成时需用 --data 提供新数据
+    python -m deepseek_robin_lite.cli cycle --continue-from <RUN_ID>
+    python -m deepseek_robin_lite.cli cycle --continue-from <RUN_ID> --data D1.csv
+    python -m deepseek_robin_lite.cli list-runs
 
 Notes:
-- ``--resume`` 让 run_robin_lite 复用磁盘 cache 的 prompt 结果（同 prompt 秒级返回）。
-- Cycle 1 跑完会停在 ``cycle_1/experimental_recommendations.md``，等用户做湿实验。
+- 模拟运行及其续跑都需要显式传入 --dry-run。
+- run 总是创建新目录；默认允许用 cycle 恢复原轮并复用 prompt 缓存。
 """
 
 from __future__ import annotations
 
 import argparse
-import os
+import re
 import sys
 from pathlib import Path
 
 from deepseek_robin_lite.configuration import DeepSeekSettings, RobinLiteConfiguration
+from deepseek_robin_lite.qoder import MODELS, normalize_model
 from deepseek_robin_lite.runner import run_next_cycle, run_robin_lite
 from deepseek_robin_lite.utils import load_runs_index
+
+
+def format_run_error(exc: BaseException) -> str:
+    """Do not send raw SDK tracebacks or credentials to the front end."""
+    message = str(exc)
+    message = re.sub(r"(?i)\b(?:sk-|bearer\s+)[\w.\-]+", "[redacted]", message)
+    return f"{type(exc).__name__}: {' '.join(message.split())[:500]}"
 
 
 def _collect_evidence_paths(evidence_dir: str | None, extra: list[str]) -> list[str]:
     paths: list[str] = []
     if evidence_dir:
         evidence_root = Path(evidence_dir).expanduser().resolve()
-        if not evidence_root.exists():
-            raise SystemExit(f"--evidence-dir does not exist: {evidence_root}")
-        for path in evidence_root.rglob("*"):
+        if not evidence_root.is_dir():
+            raise ValueError(f"--evidence-dir 不是目录: {evidence_root}")
+        if ".runtime" in (part.casefold() for part in evidence_root.parts):
+            raise ValueError("--evidence-dir 不能指向包含代理凭证的 .runtime 目录")
+        for path in sorted(evidence_root.rglob("*")):
+            # Do not ingest hidden prompt caches or follow links outside the evidence directory.
+            if path.is_symlink() or any(p.startswith(".") for p in path.relative_to(evidence_root).parts):
+                continue
+            if path.name.casefold() in {"model-keys.json", "qoder_models_api_keys_for_codex.txt"}:
+                continue
             if path.is_file() and path.suffix.lower() in {".md", ".txt", ".pdf", ".csv", ".tsv", ".json"}:
                 paths.append(str(path))
-    paths.extend(str(Path(p).expanduser().resolve()) for p in extra if p.strip())
-    return paths
+    for extra_path in extra:
+        path = Path(extra_path).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"--evidence-file 不是文件: {path}")
+        paths.append(str(path))
+    return list(dict.fromkeys(paths))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,16 +84,16 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--ranking-pairs", type=int, default=20)
     run_p.add_argument("--falcon-subqueries", type=int, default=5)
     run_p.add_argument("--no-round-2", action="store_true", help="跳过 cycle 内 Round 2 闭环")
-    run_p.add_argument("--no-fulltext", action="store_true", help="跳过 Round 2 全文抓取")
+    run_p.add_argument("--no-fulltext", action="store_true", help="跳过文献全文获取")
     run_p.add_argument("--no-validate-dois", action="store_true")
     run_p.add_argument("--dry-run", action="store_true")
-    run_p.add_argument("--model", default=os.getenv("DEEPSEEK_MODEL", "deepseek-v4-pro"))
     run_p.add_argument("--max-tokens", type=int, default=6500)
-    run_p.add_argument("--max-concurrent", type=int, default=2)
-    run_p.add_argument("--resume", action="store_true", help="复用磁盘 cache")
+    run_p.add_argument("--max-concurrent", type=int, choices=range(1, 5), default=2)
+    run_p.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True,
+                       help="允许恢复未完成的轮次并复用 prompt 缓存（默认开启）")
 
     # ---- cycle: 在已有 run_dir 起 Cycle N+1 ----
-    cyc_p = sub.add_parser("cycle", help="在已有 run 起 Cycle N+1（必须有新湿实验数据）")
+    cyc_p = sub.add_parser("cycle", help="恢复未完成的 Cycle，或提供新数据开始下一轮")
     cyc_p.add_argument(
         "--continue-from",
         required=True,
@@ -85,13 +104,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="robin_output",
         help="搜索 run_id 时的根目录（默认 robin_output）",
     )
-    cyc_p.add_argument("--data", action="append", default=[], required=True,
-                       help="新湿实验数据 CSV/TSV/FCS (至少 1 个)")
+    cyc_p.add_argument("--data", action="append", default=[],
+                       help="开启下一轮必须提供新数据 CSV/TSV/FCS；恢复原轮时请勿传入")
     cyc_p.add_argument("--evidence-file", action="append", default=[], help="额外证据（继承 cycle 1 的为主）")
     cyc_p.add_argument("--dry-run", action="store_true")
-    cyc_p.add_argument("--model", default=os.getenv("DEEPSEEK_MODEL", "deepseek-v4-pro"))
-    cyc_p.add_argument("--max-tokens", type=int, default=6500)
-    cyc_p.add_argument("--max-concurrent", type=int, default=2)
+    cyc_p.add_argument("--max-tokens", type=int, help="覆盖旧的 token 上限")
+    cyc_p.add_argument("--max-concurrent", type=int, choices=range(1, 5), help="覆盖旧的并发上限")
+    for command in (run_p, cyc_p):
+        command.add_argument(
+            "--model", choices=[*MODELS, *MODELS.values()],
+            default="deepseek" if command is run_p else None,
+            help="本机 Qoder 模型别名或 ID（新建默认 deepseek，续跑默认沿用上轮模型）",
+        )
 
     # ---- list-runs: 列出所有 runs ----
     list_p = sub.add_parser("list-runs", help="列出 output_base_dir 下所有 runs（按时间倒序）")
@@ -102,9 +126,26 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command == "run":
-        evidence_paths = _collect_evidence_paths(args.evidence_dir, args.evidence_file)
+    try:
+        return _execute(args)
+    except Exception as exc:
+        print(format_run_error(exc), file=sys.stderr)
+        return 1
+
+
+def _execute(args: argparse.Namespace) -> int:
+    if args.command in ("run", "cycle"):
+        settings_overrides = {"dry_run": args.dry_run}
+        if args.model is not None:
+            settings_overrides["model"] = normalize_model(args.model)
+        if args.max_tokens is not None:
+            settings_overrides["max_tokens"] = args.max_tokens
+        if args.max_concurrent is not None:
+            settings_overrides["max_concurrent_requests"] = args.max_concurrent
         data_paths = [str(Path(p).expanduser().resolve()) for p in args.data if p.strip()]
+        evidence_paths = _collect_evidence_paths(getattr(args, "evidence_dir", None), args.evidence_file)
+
+    if args.command == "run":
         config = RobinLiteConfiguration(
             question_goal=args.goal,
             disease_name=args.disease,
@@ -123,29 +164,18 @@ def main(argv: list[str] | None = None) -> int:
             validate_dois=not args.no_validate_dois,
             literature_email=args.email,
             resume_existing=args.resume,
+            use_prompt_cache=args.resume,
         )
-        settings = DeepSeekSettings(
-            model=args.model,
-            max_tokens=args.max_tokens,
-            max_concurrent_requests=args.max_concurrent,
-            dry_run=args.dry_run,
-        )
+        settings = DeepSeekSettings(cache_enabled=args.resume, **settings_overrides)
         run_dir = run_robin_lite(config, settings)
         print(f"OK: {run_dir.resolve()}")
         return 0
 
     if args.command == "cycle":
-        data_paths = [str(Path(p).expanduser().resolve()) for p in args.data if p.strip()]
-        if not data_paths:
-            raise SystemExit("Cycle N+1 必须传至少一份新湿实验数据 (--data)")
-        settings = DeepSeekSettings(
-            model=args.model,
-            max_tokens=args.max_tokens,
-            max_concurrent_requests=args.max_concurrent,
-            dry_run=args.dry_run,
-        )
         run_dir = run_next_cycle(
-            args.continue_from, data_paths, settings,
+            args.continue_from, data_paths,
+            config_overrides={"evidence_file_paths": evidence_paths} if evidence_paths else {},
+            settings_overrides=settings_overrides,
             output_base_dir=args.output_base_dir,
         )
         print(f"OK: {run_dir}")
@@ -172,10 +202,10 @@ def main(argv: list[str] | None = None) -> int:
             run_dir = meta.get("run_dir", "")
             print(f"  {run_id.ljust(max_id)}  Cycle {last_cycle}  {updated}  {disease[:50]}")
             print(f"  {' ' * max_id}    {run_dir}")
-        print(f"\n继续某一个：\n  python -m deepseek_robin_lite.cli cycle --continue-from <run_id> --data D_new.csv")
+        print("\n恢复原轮：python -m deepseek_robin_lite.cli cycle --continue-from <run_id> --model <原模型>")
+        print("开启下一轮加 --data D_new.csv；模拟运行请始终加 --dry-run。")
         return 0
 
-    parser.print_help()
     return 1
 
 

@@ -3,6 +3,8 @@
 .env.*
 !.env.example
 api_keys*
+.runtime/
+*.key
 
 # Python build / cache
 __pycache__/
@@ -16,6 +18,10 @@ venv/
 # Runtime caches & outputs
 .deepseek_robin_lite_cache/
 robin_output/
+.agent/
+demo_output/
+.ipynb_checkpoints/
+.pytest_cache/
 
 # OS
 .DS_Store

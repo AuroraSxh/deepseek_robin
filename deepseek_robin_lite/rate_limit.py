@@ -30,7 +30,6 @@ class HostPolicy:
 # Unpaywall: 100k/day per email, low burst; bioRxiv/EuropePMC: no published limit
 # but be polite.
 _DEFAULT_POLICIES: dict[str, HostPolicy] = {
-    "api.deepseek.com": HostPolicy(max_rate=4, time_period=1.0),
     "eutils.ncbi.nlm.nih.gov": HostPolicy(max_rate=3, time_period=1.0),
     "api.crossref.org": HostPolicy(max_rate=5, time_period=1.0),
     "api.unpaywall.org": HostPolicy(max_rate=5, time_period=1.0),

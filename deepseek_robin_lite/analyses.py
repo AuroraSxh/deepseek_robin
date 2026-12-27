@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING
 
 from openai import OpenAI
 
+from deepseek_robin_lite.citation_audit import audit_downstream
 from deepseek_robin_lite.configuration import DeepSeekSettings, RobinLiteConfiguration
 from deepseek_robin_lite.llm import call_deepseek
 from deepseek_robin_lite.prompts import (
-    literature_strategy_prompt,
     mechanistic_map_prompt,
     research_framing_prompt,
 )
@@ -34,26 +34,9 @@ def generate_research_framing(
     _set_evidence(config, evidence_store, config.question_goal)
     prompt = research_framing_prompt(config)
     write_text(run_dir / "prompts" / "research_framing.md", prompt)
-    try:
-        text = call_deepseek(client, settings, prompt)
-    except Exception as exc:  # noqa: BLE001 v2.1.3 wider net
-        text = f"# Research framing unavailable\n\nDeepSeek call failed after retries: {exc}\n"
+    text = call_deepseek(client, settings, prompt, dry_run_response="# Dry run: research_framing")
+    text = audit_downstream(text, run_dir, config, "research_framing")
     write_text(run_dir / "analyses" / "research_framing.md", text)
-    return text
-
-
-def generate_literature_strategy(
-    config: RobinLiteConfiguration,
-    settings: DeepSeekSettings,
-    client: OpenAI,
-    run_dir,
-    evidence_store: EvidenceStore | None = None,
-) -> str:
-    _set_evidence(config, evidence_store, f"literature strategy {config.question_goal}")
-    prompt = literature_strategy_prompt(config)
-    write_text(run_dir / "prompts" / "literature_strategy.md", prompt)
-    text = call_deepseek(client, settings, prompt)
-    write_text(run_dir / "literature_strategy" / "query_plan.md", text)
     return text
 
 
@@ -67,9 +50,7 @@ def generate_mechanistic_map(
     _set_evidence(config, evidence_store, f"mechanism causal model {config.question_goal}")
     prompt = mechanistic_map_prompt(config)
     write_text(run_dir / "prompts" / "mechanistic_map.md", prompt)
-    try:
-        text = call_deepseek(client, settings, prompt)
-    except Exception as exc:  # noqa: BLE001 v2.1.3 wider net
-        text = f"# Mechanistic map unavailable\n\nDeepSeek call failed after retries: {exc}\n"
+    text = call_deepseek(client, settings, prompt, dry_run_response="# Dry run: mechanistic_map")
+    text = audit_downstream(text, run_dir, config, "mechanistic_map")
     write_text(run_dir / "analyses" / "mechanistic_map.md", text)
     return text

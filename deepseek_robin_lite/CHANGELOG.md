@@ -1,5 +1,89 @@
 # Changelog
 
+## v2.3.1 · 2026-12-27
+
+当前推荐版本，限 `deepseek_robin_lite/`。见 [安装与运行](README.md)、[Notebook 和数据指南](DEEPSEEK_ROBIN_LITE_GUIDE.md)。原版 Robin、历史 demo 和个人研究结果未重算。
+
+### 模型接入
+
+- `web/`、`web_api.py`、`connections.py`、`llm.py`：网页可测试并使用个人 API 或已获授权的 WorkBuddy 兼容网关。只向指定地址发送密钥，远端需 HTTPS，拒绝跟随重定向。仅保留一组进程内凭证，测试失败不替换已有配置。服务退出或手动清除后需重新接入。
+- `conversations.py`、`runner.py`：外部对话与研究记录绑定服务地址和模型的指纹，避免历史和附件在切换时发往其他接口。可用同接口同模型的新密钥重试和续轮，兼容 v2.3.0 Qoder 任务。默认走本机 Qoder；DeepSeek、Kimi 和 GLM 使用 `max`，MiniMax 不指定思考档位。
+- `workbuddy.py`：按 [官方文档](https://open.workbuddy.cn/docs/openapi) 增加可选授权登录。应用需自行登记，仅用个人资料权限显示昵称，登录令牌不能作为反代密钥。
+
+### 验证范围
+
+- Python 3.12：`python -m pytest -q deepseek_robin_lite/tests -W error --tb=short`，297 项通过。覆盖外部接入、服务清除、错误脱敏、旧任务恢复和模拟 OAuth 的权限、回调与退出。
+- Chrome 与 Playwright：本机模拟接口测试、流式对话、刷新恢复、切换与清除；离线研究追加 CSV 完成第二轮，桌面及 320 像素窄屏检查通过。模拟 WorkBuddy 弹窗授权、手动回调和退出。未使用真实外部密钥或 WorkBuddy 应用登录，未重跑在线研究。
+- 发布检查：在独立的公开仓库副本运行测试，从根目录与 Lite 子目录分别构建 wheel；隔离安装根目录 wheel 后检查首页、静态资源和接口共 8 个入口，`pip check` 通过。包内仅附两份公开演示输入，不含会话、历史报告或凭据。
+
+## v2.3.0 · 2026-12-27
+
+历史版本，网页入口及接入说明以 v2.3.1 为准。
+
+### 对话式 Agent
+
+- `ui.py`、`web_api.py`、`web/`：`python -m deepseek_robin_lite.ui` 默认启动本机聊天网页，`--classic` 打开旧表单。支持切换模型、搜索会话、上传材料、查看进度、下载报告和导入研究档案。修复下载点击被拦截、切换会话后草稿误用其他模型或演练设置的问题。
+- `conversations.py`、`llm.py`：普通对话按段显示，可停止生成，未完成的回答不进追问上下文。普通对话不检索文献或校验 DOI。深度研究沿用研究流程，按原配置重试，追加数据可开新轮次；不兼容的历史研究只允许查看和追问。
+- 输出根目录的 `.agent/` 保存本机会话和上传原件。删除会话会保留研究目录和上传原件，清理前核对研究清单的依赖。分发项目时排除个人记录和研究产物。
+
+### 验证范围
+
+- Python 3.12：`python -m pytest -q deepseek_robin_lite/tests -W error --tb=short`，241 项通过。`pip check` 通过。
+- Playwright 与 Chrome 核对桌面和手机布局、四种模型切换、草稿隔离。通过本机 Qoder 真实调用 DeepSeek，验证多轮追问、刷新恢复、流式输出和停止生成。
+- 独立临时目录离线演练：上传文本完成首轮，预览和下载综合报告，追加模拟 CSV 完成第二轮；删除会话后从档案导入，能查看两轮结果。本次未重跑联网深度研究，也未对另外三种模型做真实对话测试。
+
+## v2.2.0 · 2026-12-27
+
+历史版本。以下记录对应 Qoder 迁移和科研流程审查。
+
+### 模型与任务
+
+- `qoder.py`、`llm.py`：统一使用本机 Qoder。新建默认 DeepSeek；可选 `deepseek → dmodel`、`kimi → kmodel_latest`、`glm → gmodel`、`minimax → mmodel`。本次代理目录中四者均支持 `max`。CLI、网页和两个公开 Notebook 已同步。旧版 API Key、厂商地址及私有网关配置不再使用。模型版本取决于本机代理目录。
+- 凭证按模型从本机读取，运行清单不保存密钥。请求默认并发 2，最多 4；代理超时 1800 秒，客户端多留 60 秒。截断、空内容、返回模型不符均按失败处理。按模型隔离缓存，失败不自动重发。
+- `runner.py`、`utils.py`：各轮保存模型、输入 SHA-256、配置和状态，更新索引加锁。失败按原输入、配置、模式和模型恢复；命令行续跑默认沿用上轮模型，有新数据时可切换。已完成的轮次保留在 `cycle_N/`。仅更新受管理的顶层快照，写入异常时回滚；用户额外文件不清理。保留原始数据、报告、审计和运行清单，缓存可重建。旧版任务请另建运行。
+
+### 科研可靠性审查
+
+- 参考 [Robin 的分层检索与反馈流程](https://www.nature.com/articles/s41586-026-10652-y)，`literature_sources.py`、`literature.py`、`falcon.py` 合并重复来源，分开记录元数据、摘要和全文。无可用证据时跳过相应综述，主检索全部无证据或综述完全无可追溯引用时明确失败。来源服务限流不当作检索结果为空缓存。
+- 参考 [CiteAudit](https://arxiv.org/html/2602.23452v1) 和 [Beyond Hallucinated References](https://arxiv.org/html/2612.14537v1) 两篇预印本，`doi.py`、`citation_audit.py` 分开记录文献身份与论断支持。默认校验 DOI 和题名，按可用元数据排除已知撤稿等问题记录；Crossref 不可用且存在 PubMed 来源时仅保留可用 PMID。检索内使用 `[P1]`，跨检索改用 `[Q1:P1]`。记录被移除的标识和候选原文片段，`claim_support: not_assessed`。不保证识别所有撤稿或未标注来源的错误陈述。
+- `generation.py` 过滤空项、重复项和超量候选。参考 [LLM 评判中的位置偏差](https://aclanthology.org/2026.groundlm-1.64/)，`ranking.py` 均衡 A/B 出场位置，排除无效票，比较图不连通时不输出全局排名。固定 8 项、20 次比较的回归样例中，最大左右出场次数差从 7 降到 1；这不能证明判断准确率提高。
+- **旧统计结果需复核**：`data_analysis.py` 原 BH 实现可能产生假阳性。改用 [SciPy BH](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.false_discovery_control.html)。原始 p 值 `[0.001, 0.3, 0.8]` 此前错误得到 `[0.003, 0.003, 0.003]`，现为 `[0.003, 0.45, 0.8]`。原表已有校正值时不再用原始值补缺；重复样本、分组歧义、仅有汇总行时限制推断。dry AMD 模拟表 6 行中按原表校正值有 2 行通过阈值。
+
+### 验证范围
+
+- Python 3.12.13，Gradio 6.14.0。从仓库根目录执行 `GRADIO_ANALYTICS_ENABLED=False .venv/bin/python -m pytest -q deepseek_robin_lite/tests -W error`：184 项通过（改动前 12 项）。`pip check`、模块编译、wheel 和可编辑安装通过。CLI、Web 回调、两个公开 Notebook 的离线流程通过，包含模拟失败、恢复和追加数据。FlowIO 1.4.0 使用合成小样本验证，未用真实实验数据评估。
+- **真实模型请求**：四个模型各自通过无缓存随机字符串回显。另以 DeepSeek 经 Qoder 完成一次公开主题的检索计划和综述（2 次模型调用；PRISMA 2020，1 条检索式，PubMed 和 Crossref，单源上限 3、复选 2、关闭全文）。核验到 [1 篇文献](https://doi.org/10.1136/bmj.n71)，20 处引用均指向该摘要。只验证此链路，未对四个模型分别执行完整在线研究或比较质量。
+- **独立文献接口检查**：Robin 论文 DOI 通过，已撤稿样例 `10.1021/am300292v` 被排除，虚构 DOI 未匹配。Europe PMC 可提取样例正文。Semantic Scholar 实测遇 HTTP 429，覆盖率受服务可用性限制。在线检查使用公开问题和临时目录，未覆盖历史输出。
+
+## v2.1.7 — 2026-06-19
+
+**Bugfix：Web UI 启动即崩（`ui.py` 缺 `import os`）。**
+
+### 修复 启动 `deepseek-robin-lite-ui` 报 `NameError: name 'os' is not defined`
+
+起 UI 就崩在 `_bypass_proxy_for_localhost()`：该函数（v2.1.3 为 Windows 代理加的）用了 `os.environ`，但 `ui.py` 顶部从未 `import os`。bug 早已存在，只在 `launch_app` 路径触发——dry-run 和 `build_app()` 都不经过它，所以一直没暴露，真正起 UI 时才崩（与历史上 "missing re import" 同类）。
+
+修复：`ui.py` 顶部补 `import os`。已验证 `_bypass_proxy_for_localhost()` 正常运行并正确写入 `NO_PROXY`。
+
+## v2.1.6 — 2026-06-19
+
+**新增 GLM-5.1（交大 / SJTU 通道）作为 DeepSeek 之外的可选 LLM 通道。**
+
+### 新增 Web UI「LLM 通道」单选框
+
+`ui.py` 新增 `PROVIDER_PRESETS`（DeepSeek / GLM-5.1（交大）），左上「🔐 LLM 连接」区加「LLM 通道 / Provider」单选框；切换时通过 `provider.change` 自动回填 Base URL 和模型名：
+- DeepSeek → `https://api.deepseek.com` + `deepseek-v4-pro`
+- GLM-5.1（交大）→ 当时由机构提供的兼容地址 + `glm-5.1`
+
+「启动下一个 Cycle」路径补上 `base_url` 透传，GLM 续跑 cycle 才走对网关。
+
+### 说明
+
+- 保留 DeepSeek 不动，只新增通道；环境变量名仍沿用 `DEEPSEEK_*`（值改成指向对应通道即可）。
+- 模型 id 是小写 `glm-5.1`（交大网关 `/v1/models` 实际可用名；`GLM-5.1` 会被 400 拒）。
+- `.env.example`（根目录 + 包内）补了 GLM / 交大通道的注释配置。
+- 交大通道 base_url 不带 `/chat/completions`——OpenAI SDK 会自己拼后缀。
+
 ## v2.1.4 — 2026-05-27
 
 **v2.1.3 后续 hotfix：candidates 阶段在 Windows 上无声卡住 + 全局错误日志缺失。**

@@ -1,15 +1,7 @@
-"""Gradio Web UI for DeepSeek Robin-lite.
+"""Local Robin-lite Web UI with Qoder and optional personal model connections.
 
-Launch:
-
-    python -m deepseek_robin_lite.ui
-
-Then open http://localhost:7860 in a browser. The UI runs the pipeline in
-a background thread and polls ``stage_done.json`` + ``run_metrics.json`` for
-live progress, so a multi-hour wet run does not require keeping the browser
-tab focused.
-
-Only one run can be active at a time per process.
+Run ``python -m deepseek_robin_lite.ui`` and open http://127.0.0.1:7860.
+Use ``--classic`` for the original Gradio cycle workflow.
 """
 
 from __future__ import annotations
@@ -18,15 +10,23 @@ import json
 import os
 import threading
 import time
-import traceback
+from collections.abc import Callable
+from html import escape
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import gradio as gr
+from filelock import FileLock, Timeout
 
+from deepseek_robin_lite.cli import format_run_error
 from deepseek_robin_lite.configuration import DeepSeekSettings, RobinLiteConfiguration
+from deepseek_robin_lite.qoder import MODELS, normalize_model
 from deepseek_robin_lite.runner import run_next_cycle, run_robin_lite
-from deepseek_robin_lite.utils import load_runs_index, read_run_id
+from deepseek_robin_lite.utils import load_runs_index, read_run_id, resolve_run_dir_or_id
+
+if TYPE_CHECKING:
+    import gradio as gr
+
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 # v2.1: Per-cycle expected stages. UI shows progress per cycle.
@@ -52,9 +52,6 @@ PER_CYCLE_STAGES = [
     "experimental_recommendations",
     "summary",
 ]
-GLOBAL_STAGES = ["integrated_report"]
-
-
 # Process-global state for the single in-flight run.
 _run_state: dict[str, Any] = {
     "running": False,
@@ -62,35 +59,53 @@ _run_state: dict[str, Any] = {
     "started_at": None,
     "error": None,
     "thread": None,
-    "output_base_dir": None,
-    "output_label": None,
+    "finished_at": None,
 }
 _state_lock = threading.Lock()
 
-# LLM 通道预设。新增 provider 时在这里加一行即可，UI 的单选框会自动带出来。
-# 注意：base_url 不要带 /chat/completions —— OpenAI SDK 会自己拼这个后缀。
-PROVIDER_PRESETS: dict[str, dict[str, str]] = {
-    "DeepSeek": {
-        "base_url": "https://api.deepseek.com",
-        "model": "deepseek-v4-pro",
-    },
-    "GLM-5.1（交大）": {
-        "base_url": "https://models.sjtu.edu.cn/api/v1",
-        "model": "glm-5.1",
-    },
-}
-DEFAULT_PROVIDER = "DeepSeek"
+MODEL_NAMES = {"deepseek": "DeepSeek", "kimi": "Kimi", "glm": "GLM", "minimax": "MiniMax"}
 
 
-def _apply_provider(provider: str):
-    """根据选中的通道，回填 base_url 和 model 两个输入框。"""
-    preset = PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS[DEFAULT_PROVIDER])
-    return preset["base_url"], preset["model"]
+def _input_paths(files: list[Any] | None) -> list[str]:
+    return [str(f if isinstance(f, (str, os.PathLike)) else f.name) for f in (files or []) if f]
+
+
+def _set_run_dir(path: Path) -> None:
+    with _state_lock:
+        _run_state["run_dir"] = path
+
+
+def _launch_background(
+    operation: Callable[[], Path], *, run_dir: Path | None = None
+) -> str:
+    def worker() -> None:
+        try:
+            _set_run_dir(operation())
+        except (Exception, SystemExit) as exc:
+            with _state_lock:
+                _run_state["error"] = format_run_error(exc)
+        finally:
+            with _state_lock:
+                _run_state["finished_at"] = time.time()
+                _run_state["running"] = False
+
+    with _state_lock:
+        if _run_state["running"]:
+            return "⚠️ 已有任务正在运行，请等它完成"
+        thread = threading.Thread(target=worker, daemon=True)
+        _run_state.update(
+            running=True, run_dir=run_dir, started_at=time.time(), finished_at=None,
+            error=None, thread=thread,
+        )
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            _run_state.update(running=False, error=format_run_error(exc))
+            return "❌ 后台任务启动失败"
+    return "🚀 已启动，右侧进度每 5 秒刷新"
 
 
 def _start_pipeline(
-    api_key: str,
-    base_url: str,
     goal: str,
     disease: str,
     candidate_goal: str,
@@ -115,28 +130,12 @@ def _start_pipeline(
 ):
     if not goal.strip():
         return "❌ 必须填写研究目标"
-    if not dry_run and not api_key.strip():
-        return "❌ 必须填写 API Key（或勾选 Dry-run 仅验证 pipeline）"
-
-    with _state_lock:
-        if _run_state["running"]:
-            return "⚠️ 已有任务正在运行，等它完成或刷新页面"
-        _run_state["running"] = True
-        _run_state["run_dir"] = None
-        _run_state["started_at"] = time.time()
-        _run_state["error"] = None
-        _run_state["output_base_dir"] = output_base_dir
-        _run_state["output_label"] = output_label or "deepseek_robin_lite_ui"
-
-    evidence_paths = [f.name for f in (evidence_files or []) if f]
-    data_paths = [f.name for f in (data_files or []) if f]
-
     config = RobinLiteConfiguration(
         question_goal=goal,
         disease_name=disease,
         candidate_generation_goal=candidate_goal,
-        evidence_file_paths=evidence_paths,
-        data_file_paths=data_paths,
+        evidence_file_paths=_input_paths(evidence_files),
+        data_file_paths=_input_paths(data_files),
         output_label=output_label or "deepseek_robin_lite_ui",
         output_base_dir=output_base_dir,
         literature_query_count=int(literature_queries),
@@ -151,30 +150,15 @@ def _start_pipeline(
         literature_email=email or "",
     )
     settings = DeepSeekSettings(
-        api_key=(api_key.strip() or None),  # in-memory only; never persisted
-        base_url=(base_url.strip() or "https://api.deepseek.com"),
-        model=model,
+        model=normalize_model(model),
         max_tokens=int(max_tokens),
         max_concurrent_requests=int(max_concurrent),
         dry_run=bool(dry_run),
     )
 
-    def worker() -> None:
-        try:
-            run_dir = run_robin_lite(config, settings)
-            with _state_lock:
-                _run_state["run_dir"] = run_dir
-        except Exception as exc:  # noqa: BLE001
-            with _state_lock:
-                _run_state["error"] = f"{exc}\n\n{traceback.format_exc()}"
-        finally:
-            with _state_lock:
-                _run_state["running"] = False
-
-    thread = threading.Thread(target=worker, daemon=True)
-    _run_state["thread"] = thread
-    thread.start()
-    return "🚀 已启动，向右侧看进度（每 5 秒自动刷新）"
+    return _launch_background(
+        lambda: run_robin_lite(config, settings, on_run_dir=_set_run_dir),
+    )
 
 
 def _format_recent_runs(output_base_dir: str, limit: int = 20) -> str:
@@ -196,30 +180,15 @@ def _format_recent_runs(output_base_dir: str, limit: int = 20) -> str:
         last_cycle = meta.get("last_cycle", "?")
         updated = (meta.get("last_updated") or "")[:16].replace("T", " ")
         lines.append(f"| `{run_id}` | {last_cycle} | {disease} | {updated} |")
-    return "\n".join(lines) + "\n\n**复制上面任一 ID** 粘到下方「继续 Cycle」区即可接力。"
+    return "\n".join(lines)
 
 
-def _resolve_run_id_to_path(run_id_or_path: str, output_base_dir: str) -> Path | None:
-    """UI 用：把用户在「继续 cycle」框输入的字符串解析为路径。"""
-    if not run_id_or_path.strip():
-        return None
-    from deepseek_robin_lite.utils import resolve_run_dir_or_id
+def _read_progress_json(path: Path) -> dict:
     try:
-        return resolve_run_dir_or_id(run_id_or_path.strip(), output_base_dir)
-    except SystemExit:
-        return None
-
-
-def _latest_run_dir(output_base_dir: str, output_label: str) -> Path | None:
-    base = Path(output_base_dir)
-    if not base.exists():
-        return None
-    candidates = sorted(
-        base.glob(f"{output_label or 'deepseek_robin_lite_ui'}_*"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    return candidates[0] if candidates else None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _format_progress() -> tuple[str, dict, str]:
@@ -229,50 +198,41 @@ def _format_progress() -> tuple[str, dict, str]:
         running = _run_state["running"]
         run_dir = _run_state["run_dir"]
         started_at = _run_state["started_at"]
+        finished_at = _run_state["finished_at"]
         error = _run_state["error"]
-        output_base = _run_state["output_base_dir"]
-        output_label = _run_state["output_label"]
 
     if not running and not run_dir and not error:
         return ("（空闲，等待启动）", {}, "")
 
-    if run_dir is None and output_base:
-        run_dir = _latest_run_dir(output_base, output_label)
-
+    elapsed = (finished_at or time.time()) - started_at if started_at else 0
     if run_dir is None:
-        elapsed = time.time() - started_at if started_at else 0
+        if error:
+            return (f"❌ 启动失败：{escape(error)}", {}, "")
         return (f"⏳ 初始化中（{elapsed:.0f}s）", {}, "")
 
     run_dir = Path(run_dir)
-    stage_path = run_dir / "stage_done.json"
-    metrics_path = run_dir / "run_metrics.json"
-    stages: dict[str, str] = {}
-    if stage_path.exists():
-        try:
-            stages = json.loads(stage_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            stages = {}
-    metrics: dict[str, Any] = {}
-    if metrics_path.exists():
-        try:
-            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            metrics = {}
-
-    elapsed = time.time() - started_at if started_at else 0
-
-    # 按 cycle 分组
-    cycle_dirs = sorted(run_dir.glob("cycle_*"), key=lambda p: int(p.name.split("_")[1]))
-    last_cycle = int(cycle_dirs[-1].name.split("_")[1]) if cycle_dirs else 1
+    stages = _read_progress_json(run_dir / "stage_done.json")
+    metrics = _read_progress_json(run_dir / "run_metrics.json")
+    last_cycle = max(
+        (int(p.name[6:]) for p in run_dir.glob("cycle_*") if p.is_dir() and p.name[6:].isdecimal()),
+        default=1,
+    )
+    cycle_dir = run_dir / f"cycle_{last_cycle}"
+    status = _read_progress_json(cycle_dir / "status.json")
+    config = _read_progress_json(cycle_dir / "manifest.json").get("config")
+    if not isinstance(config, dict):
+        config = {}
+    if not running and not error and status.get("status") != "completed":
+        error = f"Cycle {last_cycle} 未完成。请查看本轮 status.json 和 debug/robin.log。"
 
     # v2.1.1: RUN ID 显示
     run_id = read_run_id(run_dir) or "(unknown)"
 
     cycle_keys_by_idx: dict[int, list[str]] = {}
     for key in stages:
-        if key.startswith("cycle_"):
-            idx = int(key.split(".")[0].split("_")[1])
-            cycle_keys_by_idx.setdefault(idx, []).append(key)
+        cycle_key = key.partition(".")[0]
+        if cycle_key.startswith("cycle_") and cycle_key[6:].isdecimal():
+            cycle_keys_by_idx.setdefault(int(cycle_key[6:]), []).append(key)
 
     status_emoji = "✅" if not running and not error else ("❌" if error else "⏳")
     title = (
@@ -281,51 +241,67 @@ def _format_progress() -> tuple[str, dict, str]:
     )
 
     stage_lines = [""]
+    if status.get("model") in MODELS.values():
+        stage_lines.append(f"本轮模型：`{status['model']}`")
+    if status.get("dry_run"):
+        stage_lines.append("**模拟运行（Dry-run），仅用于验证流程。**")
     for idx in sorted(cycle_keys_by_idx.keys()):
-        # 期望阶段数（cycle 1 没有 cross_cycle_reflection）
-        expected = [s for s in PER_CYCLE_STAGES if not (s == "cross_cycle_reflection" and idx == 1)]
         done = cycle_keys_by_idx[idx]
         done_short = {k.split(".", 1)[1] if "." in k else k for k in done}
+        has_round_2 = any(s.startswith("round_2.") for s in done_short)
+        expect_round_2 = has_round_2 or (
+            idx == last_cycle and "summary" not in done_short
+            and config.get("round_2_enabled") and config.get("closed_loop_update")
+            and bool(config.get("data_file_paths"))
+        )
+        expected = [
+            s for s in PER_CYCLE_STAGES
+            if (s != "cross_cycle_reflection" or idx > 1) and (expect_round_2 or not s.startswith("round_2."))
+        ]
         # round 子阶段如 cycle_1.round_1.candidates 在 done 集合里去掉 cycle_前缀后是 round_1.candidates
         n_done = len([s for s in expected if s in done_short])
         pct = int(100 * n_done / max(1, len(expected)))
         bar = "█" * (pct // 5) + "░" * (20 - pct // 5)
         stage_lines.append(f"### Cycle {idx} — {n_done}/{len(expected)} 阶段（{pct}%）")
         stage_lines.append(f"`{bar}` {pct}%")
-    if "integrated_report" in stages:
+    if not running and not error and "integrated_report" in stages:
         stage_lines.append("")
         stage_lines.append("✓ 跨 cycle 整合报告已生成")
 
     if error:
-        stage_lines.extend(["", "**错误：**", "```", error[:2000], "```"])
+        stage_lines.extend(["", "**错误：**", "```", error.replace("```", ""), "```"])
     elif not running and stages:
         next_idx = last_cycle + 1
         stage_lines.extend([
             "",
             f"🎉 **Cycle {last_cycle} 完成。**",
             f"📋 实验建议见 `cycle_{last_cycle}/experimental_recommendations.md`",
-            f"📥 做完湿实验后，下方上传新数据，点 **启动 Cycle {next_idx}**。",
+            f"上传新数据后，点 **恢复或继续 Cycle** 开始 Cycle {next_idx}。",
         ])
 
     progress_md = title + "\n" + "\n".join(stage_lines)
 
     # 关键文件链接
+    suffix = "_experimental" if (cycle_dir / "ranked_therapeutic_candidates_experimental.csv").exists() else ""
     key_files = [
-        ("ROBIN_LITE_FULL_REPORT.md", "跨 cycle 整合报告"),
+        ("README.md", "运行说明"),
+        (f"cycle_{last_cycle}/status.json", "本轮运行状态"),
         (f"cycle_{last_cycle}/experimental_recommendations.md", f"Cycle {last_cycle} 实验建议 ⭐"),
         (f"cycle_{last_cycle}/cycle_{last_cycle}_summary.md", f"Cycle {last_cycle} 摘要"),
-        ("therapeutic_candidates_summary_experimental.txt", "最新候选汇总（顶层）"),
-        ("ranked_therapeutic_candidates_experimental.csv", "最新候选排名（顶层）"),
+        (f"cycle_{last_cycle}/therapeutic_candidates_summary{suffix}.txt", "本轮候选汇总"),
+        (f"cycle_{last_cycle}/ranked_therapeutic_candidates{suffix}.csv", "本轮候选排名"),
         (f"cycle_{last_cycle}/closed_loop/experimental_feedback_update.md", "闭环反馈"),
     ]
+    if not running and not error:
+        key_files.insert(0, ("ROBIN_LITE_FULL_REPORT.md", "跨 cycle 整合报告"))
     if last_cycle >= 2:
         key_files.insert(2, (f"cycle_{last_cycle}/cross_cycle_reflection.md", f"Cycle {last_cycle} 跨 cycle 反思 ⭐"))
 
-    html_lines = [f"<div><strong>输出目录：</strong><code>{run_dir.resolve()}</code></div>", "<ul>"]
+    html_lines = [f"<div><strong>输出目录：</strong><code>{escape(str(run_dir.resolve()))}</code></div>", "<ul>"]
     for rel, label in key_files:
         path = run_dir / rel
         if path.exists():
-            html_lines.append(f'<li><a href="file://{path.resolve()}" target="_blank">{label}</a> — <code>{rel}</code></li>')
+            html_lines.append(f'<li>{label} — <code>{rel}</code></li>')
         else:
             html_lines.append(f'<li style="color:#999">{label} — <code>{rel}</code>（未生成）</li>')
     html_lines.append("</ul>")
@@ -337,110 +313,56 @@ def _format_progress() -> tuple[str, dict, str]:
 def _start_next_cycle(
     run_id_or_path: str,
     new_data_files: list[Any] | None,
-    api_key: str,
-    base_url: str,
     output_base_dir: str,
     model: str,
     max_tokens: int,
     max_concurrent: int,
     dry_run: bool,
+    override_limits: bool = False,
 ):
-    """从 RUN_ID（或路径）起 Cycle N+1，用新上传的数据。"""
-
-    with _state_lock:
-        if _run_state["running"]:
-            return "⚠️ 上一个 cycle 还在跑"
-
-    # 优先用 run_id_or_path（用户手填或从列表点出来的）；否则 fallback 到 _run_state["run_dir"]
-    prev_run_dir = None
+    """Resume interrupted runs, or start a new cycle when new data are supplied."""
     if run_id_or_path and run_id_or_path.strip():
-        prev_run_dir = _resolve_run_id_to_path(run_id_or_path, output_base_dir)
-        if prev_run_dir is None:
-            return f"❌ 找不到 RUN ID 或路径：`{run_id_or_path}`。运行 `cli list-runs` 看所有 ID。"
+        try:
+            prev_run_dir = resolve_run_dir_or_id(run_id_or_path.strip(), output_base_dir)
+        except (ValueError, OSError, SystemExit):
+            return "❌ 找不到该 RUN ID 或路径，请检查输出根目录和 RUN 列表。"
     else:
         with _state_lock:
             prev_run_dir = _run_state["run_dir"]
-            if prev_run_dir is None and _run_state["output_base_dir"]:
-                prev_run_dir = _latest_run_dir(_run_state["output_base_dir"], _run_state["output_label"])
     if not prev_run_dir:
         return "❌ 找不到上一个 run。先填 RUN ID 或跑 Cycle 1"
-    if not dry_run and not api_key.strip():
-        return "❌ 必须填写 API Key"
-    data_paths = [f.name for f in (new_data_files or []) if f]
-    if not data_paths:
-        return "❌ 必须上传新湿实验数据"
-
-    settings = DeepSeekSettings(
-        api_key=(api_key.strip() or None),
-        base_url=(base_url.strip() or PROVIDER_PRESETS[DEFAULT_PROVIDER]["base_url"]),
-        model=model,
-        max_tokens=int(max_tokens),
-        max_concurrent_requests=int(max_concurrent),
-        dry_run=bool(dry_run),
+    data_paths = _input_paths(new_data_files)
+    settings_overrides = {
+        "model": normalize_model(model),
+        "dry_run": bool(dry_run),
+    }
+    if override_limits:
+        settings_overrides.update(max_tokens=int(max_tokens), max_concurrent_requests=int(max_concurrent))
+    return _launch_background(
+        lambda: run_next_cycle(
+            prev_run_dir, data_paths, settings_overrides=settings_overrides, output_base_dir=output_base_dir,
+        ),
+        run_dir=prev_run_dir,
     )
 
-    with _state_lock:
-        _run_state["running"] = True
-        _run_state["started_at"] = time.time()
-        _run_state["error"] = None
 
-    # 把 run_state 切到这个 run（让进度区跟踪它）
-    with _state_lock:
-        _run_state["run_dir"] = prev_run_dir
-        _run_state["output_base_dir"] = str(prev_run_dir.parent)
-        _run_state["output_label"] = prev_run_dir.name.rsplit("_", 2)[0]
-        _run_state["running"] = True
-        _run_state["started_at"] = time.time()
-        _run_state["error"] = None
+def build_app(output_base_dir: str = "robin_output") -> gr.Blocks:
+    """Build the classic Gradio app without importing Gradio in the default UI."""
+    import gradio as gr
 
-    def worker() -> None:
-        try:
-            run_next_cycle(prev_run_dir, data_paths, settings, output_base_dir=output_base_dir)
-        except Exception as exc:  # noqa: BLE001
-            with _state_lock:
-                _run_state["error"] = f"{exc}\n\n{traceback.format_exc()}"
-        finally:
-            with _state_lock:
-                _run_state["running"] = False
-
-    thread = threading.Thread(target=worker, daemon=True)
-    _run_state["thread"] = thread
-    thread.start()
-    return f"🚀 启动新 cycle from `{read_run_id(prev_run_dir) or prev_run_dir.name}`，向上看进度（每 5 秒刷新）"
-
-
-def build_app() -> gr.Blocks:
-    with gr.Blocks(title="DeepSeek Robin-lite") as app:
-        gr.Markdown("# 🧬 DeepSeek Robin-lite")
-        gr.Markdown(
-            "Robin 风格的科研发现 agent — 真实 PubMed/Crossref/S2 检索 + DeepSeek 推理 + 闭环 Round 2 + 数据驱动假设。"
-            " 填写下方表单后点击 **启动**，右侧自动刷新进度。"
-        )
+    with gr.Blocks(title="Robin-lite · Qoder") as app:
+        gr.Markdown("# Robin-lite · Qoder")
 
         with gr.Row():
             # =================== 左侧：输入表单 ===================
             with gr.Column(scale=3):
-                gr.Markdown("## 🔐 LLM 连接")
-                gr.Markdown(
-                    "**API Key 只存在浏览器→后端内存里，不写到任何日志/文件。** "
-                    "页面关掉或重启服务后需要重新输入。"
+                model = gr.Dropdown(
+                    choices=[(f"{MODEL_NAMES[alias]} ({model_id})", alias) for alias, model_id in MODELS.items()],
+                    value="deepseek",
+                    label="本机 Qoder 模型",
+                    info="真实运行会将研究问题、证据片段和数据摘要发给所选模型，请先脱敏。",
                 )
-                provider = gr.Radio(
-                    choices=list(PROVIDER_PRESETS.keys()),
-                    value=DEFAULT_PROVIDER,
-                    label="LLM 通道 / Provider",
-                    info="切换会自动回填下面的 Base URL 和「高级参数」里的模型名",
-                )
-                api_key = gr.Textbox(
-                    label="API Key *",
-                    placeholder="sk-...",
-                    type="password",
-                    info="DeepSeek：https://platform.deepseek.com ；GLM-5.1：用交大通道（models.sjtu.edu.cn）的 key",
-                )
-                base_url = gr.Textbox(
-                    label="Base URL（切换通道会自动填，一般不用改）",
-                    value=PROVIDER_PRESETS[DEFAULT_PROVIDER]["base_url"],
-                )
+                dry_run = gr.Checkbox(value=False, label="Dry-run（不调用模型）")
 
                 gr.Markdown("## 必填")
                 goal = gr.Textbox(
@@ -459,12 +381,12 @@ def build_app() -> gr.Blocks:
 
                 gr.Markdown("## 输入文件（可选）")
                 evidence_files = gr.File(
-                    label="本地证据文件（md/txt/pdf/csv/tsv）— 拖拽上传",
+                    label="本地证据文件（md/txt/pdf/csv/tsv/json）",
                     file_count="multiple",
                     file_types=[".md", ".txt", ".pdf", ".csv", ".tsv", ".json"],
                 )
                 data_files = gr.File(
-                    label="实验数据文件（CSV/TSV/FCS，用于触发 Round 2 闭环）",
+                    label="实验数据文件（CSV/TSV/FCS）",
                     file_count="multiple",
                     file_types=[".csv", ".tsv", ".fcs"],
                 )
@@ -477,7 +399,7 @@ def build_app() -> gr.Blocks:
                     with gr.Row():
                         output_base = gr.Textbox(
                             label="输出根目录",
-                            value="robin_output",
+                            value=output_base_dir,
                         )
                         output_label = gr.Textbox(
                             label="输出标签",
@@ -493,25 +415,23 @@ def build_app() -> gr.Blocks:
                         falcon_top_k = gr.Slider(1, 10, value=4, step=1, label="每子查询论文数")
                     with gr.Row():
                         round_2_enabled = gr.Checkbox(value=True, label="启用 Round 2 闭环")
-                        use_fulltext = gr.Checkbox(value=True, label="Round 2 抓全文")
+                        use_fulltext = gr.Checkbox(value=True, label="获取文献全文")
                         validate_dois = gr.Checkbox(value=True, label="DOI 校验")
                     with gr.Row():
-                        model = gr.Textbox(value=PROVIDER_PRESETS[DEFAULT_PROVIDER]["model"], label="模型名（切换通道会自动填）")
                         max_tokens = gr.Slider(1500, 8000, value=6500, step=500, label="max_tokens")
-                        max_concurrent = gr.Slider(1, 5, value=2, step=1, label="并发请求数")
-                    dry_run = gr.Checkbox(value=False, label="Dry-run（不调用 DeepSeek，只验证 pipeline）")
+                        max_concurrent = gr.Slider(1, 4, value=2, step=1, label="并发请求数")
 
                 run_btn = gr.Button("🚀 启动 Cycle 1（新 run）", variant="primary", size="lg")
                 start_status = gr.Markdown("")
 
                 gr.Markdown("---")
-                gr.Markdown("## 🔄 启动下一个 Cycle")
+                gr.Markdown("## 🔄 恢复或继续 Cycle")
                 gr.Markdown(
-                    "Cycle N 完成后，做完湿实验，**回到这里**，选要接力哪个 RUN，"
-                    "上传新数据，点按钮。"
+                    "恢复未完成的 Cycle 时沿用原模型和参数，不上传新数据。"
+                    "已完成时需上传新数据，可切换模型。Dry-run 设置须与原任务一致。"
                 )
 
-                recent_runs_md = gr.Markdown(_format_recent_runs("robin_output"))
+                recent_runs_md = gr.Markdown(_format_recent_runs(output_base_dir))
                 refresh_runs_btn = gr.Button("🔃 刷新 RUN 列表", size="sm")
 
                 next_run_id_input = gr.Textbox(
@@ -519,11 +439,12 @@ def build_app() -> gr.Blocks:
                     placeholder="例: dryamd-K9Q2X8",
                 )
                 next_cycle_data = gr.File(
-                    label="新湿实验数据（必填）",
+                    label="新数据（开启下一轮时必填）",
                     file_count="multiple",
                     file_types=[".csv", ".tsv", ".fcs"],
                 )
-                next_cycle_btn = gr.Button("🔄 启动下一个 Cycle", variant="secondary", size="lg")
+                override_limits = gr.Checkbox(value=False, label="使用上方 token 和并发设置覆盖原配置")
+                next_cycle_btn = gr.Button("🔄 恢复或继续 Cycle", variant="secondary", size="lg")
                 next_cycle_status = gr.Markdown("")
 
             # =================== 右侧：进度 + 输出 ===================
@@ -533,18 +454,10 @@ def build_app() -> gr.Blocks:
                 metrics_json = gr.JSON(label="Token usage / cache / retries", value={})
                 output_html = gr.HTML(value="")
 
-        # 切换 LLM 通道：自动回填 Base URL + 模型名
-        provider.change(
-            _apply_provider,
-            inputs=[provider],
-            outputs=[base_url, model],
-        )
-
         # 启动按钮：把所有字段送入 _start_pipeline
         run_btn.click(
             _start_pipeline,
             inputs=[
-                api_key, base_url,
                 goal, disease, candidate_goal, evidence_files, data_files, email,
                 output_base, output_label,
                 literature_queries, candidates, assays, ranking_pairs,
@@ -558,8 +471,8 @@ def build_app() -> gr.Blocks:
         # 启动下一 cycle
         next_cycle_btn.click(
             _start_next_cycle,
-            inputs=[next_run_id_input, next_cycle_data, api_key, base_url, output_base,
-                    model, max_tokens, max_concurrent, dry_run],
+            inputs=[next_run_id_input, next_cycle_data, output_base,
+                    model, max_tokens, max_concurrent, dry_run, override_limits],
             outputs=[next_cycle_status],
         )
 
@@ -576,13 +489,6 @@ def build_app() -> gr.Blocks:
             _format_progress,
             inputs=None,
             outputs=[progress_md, metrics_json, output_html],
-        )
-
-        gr.Markdown(
-            "---\n"
-            "**提示：** 完整 wet run（5 queries / 8 候选 / 5 实验 / 20 ranking pairs / Round 2 闭环）"
-            "通常需要 30 分钟到几小时（取决于 DeepSeek 网络）。关闭浏览器不会中断后端任务，"
-            "再打开页面进度会继续显示。"
         )
 
     return app
@@ -616,10 +522,26 @@ def _bypass_proxy_for_localhost() -> None:
         )
 
 
-def launch_app(server_name: str = "127.0.0.1", server_port: int = 7860, share: bool = False):
-    """Programmatic launch (default values OK)."""
+def _check_local_address(server_name: str, server_port: int, share: bool = False) -> None:
+    if share or server_name not in LOCAL_HOSTS:
+        raise ValueError("Web UI 会读写本机文件，仅允许本机访问，不能公开分享。")
+    if not 1 <= server_port <= 65535:
+        raise ValueError("端口必须在 1 到 65535 之间。")
+
+
+def launch_app(
+    server_name: str = "127.0.0.1",
+    server_port: int = 7860,
+    share: bool = False,
+    *,
+    output_base_dir: str = "robin_output",
+):
+    """Launch the classic Gradio UI for existing Python callers."""
+    _check_local_address(server_name, server_port, share)
+    import gradio as gr
+
     _bypass_proxy_for_localhost()
-    app = build_app()
+    app = build_app(output_base_dir)
     app.queue()
     app.launch(
         server_name=server_name,
@@ -630,19 +552,49 @@ def launch_app(server_name: str = "127.0.0.1", server_port: int = 7860, share: b
     )
 
 
+def _launch_agent(server_name: str, server_port: int, output_base_dir: str) -> None:
+    _check_local_address(server_name, server_port)
+    import uvicorn
+
+    from deepseek_robin_lite.web_api import create_app
+
+    output_dir = Path(output_base_dir).expanduser().resolve()
+    state_dir = output_dir / ".agent"
+    lock_path = state_dir / "server.lock"
+    if state_dir.is_symlink() or lock_path.is_symlink():
+        raise ValueError(".agent 目录和服务锁不能使用符号链接。")
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # App construction may recover interrupted work; it must also be exclusive.
+    with FileLock(lock_path, timeout=0, mode=0o600):
+        app = create_app(state_dir, output_dir)
+        uvicorn.run(
+            app, host=server_name, port=server_port, workers=1,
+            proxy_headers=False, access_log=False, ws="none",
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for `deepseek-robin-lite-ui` / `python -m deepseek_robin_lite.ui`."""
     import argparse
 
     parser = argparse.ArgumentParser(
         prog="deepseek-robin-lite-ui",
-        description="DeepSeek Robin-lite Web UI（Gradio）",
+        description="Robin-lite 本机网页 Agent（Qoder 或个人 API）",
     )
-    parser.add_argument("--host", default="127.0.0.1", help="监听地址（默认仅本机）")
+    parser.add_argument("--host", default="127.0.0.1", choices=LOCAL_HOSTS, help="本机监听地址")
     parser.add_argument("--port", type=int, default=7860, help="端口（默认 7860）")
-    parser.add_argument("--share", action="store_true", help="生成公开 URL（Gradio tunnel）")
+    parser.add_argument("--output-base-dir", default="robin_output", help="输出根目录（默认 robin_output）")
+    parser.add_argument("--classic", action="store_true", help="使用原版 Gradio 界面")
     args = parser.parse_args(argv)
-    launch_app(args.host, args.port, args.share)
+    try:
+        if args.classic:
+            launch_app(args.host, args.port, output_base_dir=args.output_base_dir)
+        else:
+            _launch_agent(args.host, args.port, args.output_base_dir)
+    except Timeout:
+        parser.error("该输出目录的 .agent 已有服务在运行，请关闭它或更换 --output-base-dir。")
+    except (OSError, ValueError) as exc:
+        parser.error(format_run_error(exc))
     return 0
 
 

@@ -5,31 +5,12 @@ from __future__ import annotations
 import os
 import json
 import re
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 
-
-def configure_deepseek_network() -> None:
-    """Avoid local proxy settings breaking DeepSeek TLS requests."""
-
-    no_proxy_hosts = "localhost,127.0.0.1,::1,api.deepseek.com,.deepseek.com"
-    os.environ["NO_PROXY"] = no_proxy_hosts
-    os.environ["no_proxy"] = no_proxy_hosts
-
-
-def load_dotenv_if_available(path: str | Path = ".env") -> None:
-    """Load simple KEY=VALUE lines without requiring python-dotenv."""
-
-    env_path = Path(path)
-    if not env_path.exists():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+from filelock import FileLock
 
 
 def read_supplemental_files(file_paths: Iterable[str]) -> str:
@@ -58,18 +39,16 @@ def safe_label(label: str) -> str:
 
 def make_run_dir(output_label: str, base_dir: str | Path = "robin_output") -> Path:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    run_dir = Path(base_dir) / f"{safe_label(output_label)}_{timestamp}"
-    run_dir.mkdir(parents=True, exist_ok=False)
-    for child in [
-        "prompts",
-        "literature_strategy",
-        "analyses",
-        "candidate_hypotheses",
-        "assay_hypotheses",
-        "rankings",
-    ]:
-        (run_dir / child).mkdir()
-
+    name = f"{safe_label(output_label)}_{timestamp}"
+    base_dir = Path(base_dir).expanduser().resolve()
+    counter = 0
+    while True:
+        run_dir = base_dir / (name if not counter else f"{name}_{counter}")
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+            break
+        except FileExistsError:
+            counter += 1
     # v2.1.1: 生成 RUN_ID，写盘 + 注册到索引
     run_id = generate_run_id(output_label)
     (run_dir / "RUN_ID").write_text(run_id + "\n", encoding="utf-8")
@@ -99,10 +78,17 @@ def write_text(path: str | Path, text: str) -> None:
         if len(abs_str) >= 240 and not abs_str.startswith("\\\\?\\"):
             # UNC 路径不同写法，但 robin_output 都是本地路径，简单加前缀即可
             abs_str = "\\\\?\\" + abs_str
-        with open(abs_str, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        return
-    p.write_text(text, encoding="utf-8")
+        p = Path(abs_str)
+    # Publish complete files only: a process stop must not truncate the last checkpoint.
+    with tempfile.NamedTemporaryFile(mode="w", dir=p.parent, encoding="utf-8",
+                                     newline="\n", delete=False) as tmp:
+        staged = Path(tmp.name)
+        try:
+            tmp.write(text)
+            tmp.close()
+            staged.replace(p)
+        finally:
+            staged.unlink(missing_ok=True)
 
 
 def read_cached(path: str | Path, resume_existing: bool) -> str | None:
@@ -218,28 +204,26 @@ def update_runs_index(
     last_cycle: int | None = None,
 ) -> None:
     """新增或更新 runs_index.json 里的一条记录。"""
-    index = load_runs_index(output_base_dir)
-    entry = index.get(run_id, {})
-    if label is not None:
-        entry["label"] = label
-    if disease_name is not None:
-        entry["disease_name"] = disease_name
-    if question_goal is not None:
-        entry["question_goal"] = question_goal
-    if run_dir is not None:
-        entry["run_dir"] = str(run_dir)
-    if last_cycle is not None:
-        entry["last_cycle"] = int(last_cycle)
-    entry["last_updated"] = datetime.now().isoformat(timespec="seconds")
-    if "created_at" not in entry:
-        entry["created_at"] = entry["last_updated"]
-    index[run_id] = entry
     out_path = Path(output_base_dir) / "runs_index.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
-        json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    with FileLock(str(out_path) + ".lock", timeout=10):
+        index = load_runs_index(output_base_dir)
+        entry = index.get(run_id, {})
+        if label is not None:
+            entry["label"] = label
+        if disease_name is not None:
+            entry["disease_name"] = disease_name
+        if question_goal is not None:
+            entry["question_goal"] = question_goal
+        if run_dir is not None:
+            entry["run_dir"] = str(Path(run_dir).resolve())
+        if last_cycle is not None:
+            entry["last_cycle"] = int(last_cycle)
+        entry["last_updated"] = datetime.now().isoformat(timespec="seconds")
+        if "created_at" not in entry:
+            entry["created_at"] = entry["last_updated"]
+        index[run_id] = entry
+        write_text(out_path, json.dumps(index, indent=2, sort_keys=True, ensure_ascii=False))
 
 
 def resolve_run_dir_or_id(
@@ -252,10 +236,10 @@ def resolve_run_dir_or_id(
     1. 如果是已存在的目录路径 → 直接返回 resolved 路径
     2. 查 ``<output_base>/runs_index.json``，找到对应的 run_dir
     3. 遍历 ``<output_base>/*/RUN_ID`` 文件，匹配内容
-    4. 找不到则 ``SystemExit``
+    4. 找不到则 ``ValueError``
     """
 
-    p = Path(id_or_path)
+    p = Path(id_or_path).expanduser()
     if p.is_dir():
         return p.resolve()
 
@@ -274,7 +258,7 @@ def resolve_run_dir_or_id(
             except OSError:
                 continue
 
-    raise SystemExit(
+    raise ValueError(
         f"找不到 run_id 或路径: '{id_or_path}'\n"
         f"  - 不是已存在的目录\n"
         f"  - 不在 {base / 'runs_index.json'} 索引里\n"
@@ -292,59 +276,18 @@ def read_run_id(run_dir: str | Path) -> str | None:
 
 
 def parse_jsonl_items(text: str, *, item_key: str | None = None) -> list[dict]:
-    """Parse a JSONL response (one JSON object per line) with truncation safety.
-
-    Strategy:
-    1. Strip ```jsonl fences if present.
-    2. For each non-empty line, ``json.loads`` it; if parsing fails, try
-       ``json_repair`` as a salvage; if still fails, skip that line.
-    3. If the text was emitted as a single big JSON array (legacy format),
-       fall back to ``extract_json_payload`` and pull the array out.
-
-    The final line being truncated does not lose any earlier rows.
-    """
-
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:jsonl|json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-
-    items: list[dict] = []
-    seen_any_object_line = False
-    for line in cleaned.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if not (line.startswith("{") and ("}" in line or line.endswith(",") or line.endswith(""))):
-            continue
-        seen_any_object_line = True
-        # Strip trailing JSONL noise like a comma between lines.
-        candidate = line.rstrip(",")
-        try:
-            parsed = json.loads(candidate)
-        except json.JSONDecodeError:
+    """Keep complete JSON objects only, including wrapped arrays and intact JSONL rows."""
+    cleaned = re.sub(r"^```(?:jsonl|json)?\s*", "", text.strip(), flags=re.I)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        payload = json.loads(cleaned)
+    except json.JSONDecodeError:
+        payload = []
+        for line in cleaned.splitlines():
             try:
-                from json_repair import repair_json  # type: ignore[import-not-found]
-
-                parsed = repair_json(candidate, return_objects=True)
-            except Exception:  # noqa: BLE001
+                payload.append(json.loads(line.strip().removesuffix(",")))
+            except json.JSONDecodeError:
                 continue
-        if isinstance(parsed, dict):
-            items.append(parsed)
-        elif isinstance(parsed, list):
-            items.extend(d for d in parsed if isinstance(d, dict))
-
-    if items:
-        return items
-
-    # Legacy fallback: single big JSON object/array with ``item_key``.
-    if not seen_any_object_line:
-        try:
-            payload = extract_json_payload(text)
-        except ValueError:
-            return []
-        if isinstance(payload, list):
-            return [d for d in payload if isinstance(d, dict)]
-        if isinstance(payload, dict) and item_key and isinstance(payload.get(item_key), list):
-            return [d for d in payload[item_key] if isinstance(d, dict)]
-    return items
+    if isinstance(payload, dict):
+        payload = payload[item_key] if item_key and item_key in payload else [payload]
+    return [row for row in payload if isinstance(row, dict)] if isinstance(payload, list) else []

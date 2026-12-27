@@ -1,59 +1,94 @@
-"""DeepSeek chat client wrapper with hardened retry/cache/metrics (P2-7)."""
+"""Local Qoder and opt-in OpenAI-compatible chat completions."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-import random
+import queue
 import re
+import tempfile
 import threading
 import time
-import queue
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
-from openai import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    OpenAI,
-    RateLimitError,
-)
+from openai import APIStatusError, OpenAI
 
 from deepseek_robin_lite.configuration import DeepSeekSettings
-from deepseek_robin_lite.debug_log import log_exception, log_info, log_warning
+from deepseek_robin_lite.connections import ApiConnection
+from deepseek_robin_lite.debug_log import log_warning
 from deepseek_robin_lite.prompts import SYSTEM_PROMPT
+from deepseek_robin_lite.qoder import MODELS, normalize_model
 
 
+_PROXY_TIMEOUT = 1800
+_CLIENT_TIMEOUT = _PROXY_TIMEOUT + 60
 _metrics_lock = threading.Lock()
-_metrics: dict[str, Any] = {
-    "calls": 0,
-    "cache_hits": 0,
-    "prompt_tokens": 0,
-    "completion_tokens": 0,
-    "total_tokens": 0,
-    "failures": 0,
-    "retries": 0,
-    "by_model": {},
-}
+_response_lock = threading.Lock()
+_counters = (
+    "calls", "cache_hits", "prompt_tokens", "completion_tokens", "total_tokens",
+    "failures", "retries",
+)
+_metrics: dict[str, Any] = {**dict.fromkeys(_counters, 0), "by_model": {}}
 _metrics_path: Path | None = None
 
 
-def reset_metrics(metrics_path: str | Path | None = None) -> None:
+def reasoning_effort(settings: DeepSeekSettings) -> str | None:
+    if settings.connection is not None or settings.model.strip().lower() in ("minimax", MODELS["minimax"]):
+        return None
+    return "max"
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        dir=path.parent, mode="w", encoding="utf-8", newline="", delete=False
+    )
+    tmp = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_metrics(path: Path) -> dict[str, Any]:
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError
+        result: dict[str, Any] = {name: int(saved.get(name, 0)) for name in _counters}
+        result["by_model"] = {
+            model: {
+                name: int(counts.get(name, 0))
+                for name in ("prompt", "completion", "total", "calls")
+            }
+            for model, counts in saved.get("by_model", {}).items()
+        }
+        return result
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        log_warning("Cannot restore run_metrics.json; starting fresh counters.")
+        return {}
+
+
+def reset_metrics(
+    metrics_path: str | Path | None = None, *, resume: bool = False
+) -> None:
     global _metrics_path
     with _metrics_lock:
-        _metrics["calls"] = 0
-        _metrics["cache_hits"] = 0
-        _metrics["prompt_tokens"] = 0
-        _metrics["completion_tokens"] = 0
-        _metrics["total_tokens"] = 0
-        _metrics["failures"] = 0
-        _metrics["retries"] = 0
+        _metrics_path = Path(metrics_path) if metrics_path else None
+        _metrics.clear()
+        _metrics.update(dict.fromkeys(_counters, 0))
         _metrics["by_model"] = {}
-    _metrics_path = Path(metrics_path) if metrics_path else None
+        if resume and _metrics_path:
+            _metrics.update(_read_metrics(_metrics_path))
     _persist_metrics()
 
 
@@ -63,14 +98,9 @@ def get_metrics_snapshot() -> dict[str, Any]:
 
 
 def _persist_metrics() -> None:
-    if _metrics_path is None:
-        return
-    with suppress(OSError):
-        _metrics_path.parent.mkdir(parents=True, exist_ok=True)
-        _metrics_path.write_text(
-            json.dumps(_metrics, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+    with _metrics_lock, suppress(OSError):
+        if _metrics_path is not None:
+            _atomic_write(_metrics_path, json.dumps(_metrics, indent=2, sort_keys=True))
 
 
 def _record(field_name: str, amount: int = 1) -> None:
@@ -80,13 +110,13 @@ def _record(field_name: str, amount: int = 1) -> None:
 
 
 def _record_usage(model: str, usage: Any) -> None:
-    if usage is None:
-        return
-    prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-    completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-    total_tokens = int(
-        getattr(usage, "total_tokens", prompt_tokens + completion_tokens) or 0
-    )
+    try:
+        prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+        completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+        total_tokens = int(getattr(usage, "total_tokens", None) or prompt_tokens + completion_tokens)
+    except (TypeError, ValueError, OverflowError):
+        log_warning("Model returned unreadable token counts; usage not available.")
+        prompt_tokens = completion_tokens = total_tokens = 0
     with _metrics_lock:
         _metrics["prompt_tokens"] += prompt_tokens
         _metrics["completion_tokens"] += completion_tokens
@@ -102,99 +132,29 @@ def _record_usage(model: str, usage: Any) -> None:
 
 
 def make_client(settings: DeepSeekSettings) -> OpenAI:
-    api_key = settings.api_key or os.getenv("DEEPSEEK_API_KEY")
-    if not api_key and not settings.dry_run:
-        raise ValueError(
-            "DEEPSEEK_API_KEY is missing. Set it in .env or the notebook input cell."
-        )
-    read_timeout = settings.read_timeout if settings.read_timeout is not None else settings.timeout
-    timeout = httpx.Timeout(
-        read_timeout,
-        connect=settings.connect_timeout,
-        write=settings.write_timeout,
-        pool=settings.pool_timeout,
-    )
+    return _make_client(settings, httpx.Timeout(_CLIENT_TIMEOUT, connect=10, write=30, pool=10))
+
+
+def _make_client(settings: DeepSeekSettings, timeout: httpx.Timeout) -> OpenAI:
+    from .qoder import read_model_key
+
+    settings.validate()
+    if settings.dry_run:
+        api_key = "dry-run"
+    elif settings.connection is not None:
+        api_key = settings.connection.api_key
+    else:
+        api_key = read_model_key(settings.model)
     return OpenAI(
-        api_key=api_key or "dry-run",
+        api_key=api_key,
+        organization="",
+        project="",
+        webhook_secret="",
         base_url=settings.base_url,
         timeout=timeout,
-        max_retries=0,  # we own the retry policy
+        max_retries=0,
+        http_client=httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False),
     )
-
-
-def _is_retryable(exc: Exception) -> bool:
-    if isinstance(exc, (RateLimitError, APITimeoutError, APIConnectionError)):
-        return True
-    if isinstance(exc, APIStatusError):
-        status = getattr(exc, "status_code", None) or 0
-        return status == 429 or 500 <= status < 600
-    # ``httpx.TransportError`` covers RemoteProtocolError ("peer closed connection
-    # without sending complete message body"), ReadError, WriteError, ConnectError,
-    # PoolTimeout, and protocol/network errors during streaming.
-    if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.TransportError, ConnectionError)):
-        return True
-    return False
-
-
-def _stream_chat(
-    client: OpenAI,
-    model: str,
-    messages: list[dict[str, str]],
-    temperature: float,
-    max_tokens: int,
-    seed: int | None,
-) -> tuple[str, Any]:
-    kwargs: dict[str, Any] = dict(
-        model=model,
-        messages=messages,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        stream=True,
-    )
-    if seed is not None:
-        kwargs["seed"] = seed
-    # DeepSeek mirrors OpenAI's chat streaming; request usage in final frame.
-    try:
-        kwargs["stream_options"] = {"include_usage": True}
-    except Exception:  # pragma: no cover - defensive
-        pass
-
-    stream = client.chat.completions.create(**kwargs)
-    chunks: list[str] = []
-    usage = None
-    for chunk in stream:
-        choices = getattr(chunk, "choices", None) or []
-        if choices:
-            delta = getattr(choices[0], "delta", None)
-            if delta is not None:
-                content = getattr(delta, "content", None)
-                if content:
-                    chunks.append(content)
-        chunk_usage = getattr(chunk, "usage", None)
-        if chunk_usage is not None:
-            usage = chunk_usage
-    return "".join(chunks), usage
-
-
-def _save_failure(
-    settings: DeepSeekSettings,
-    prompt: str,
-    system_prompt: str,
-    error: Exception | None,
-) -> None:
-    failures_dir = Path(settings.cache_dir) / "failures"
-    failures_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256((system_prompt + "\n" + prompt).encode("utf-8")).hexdigest()[:16]
-    payload = {
-        "model": settings.model,
-        "error": repr(error) if error else "unknown",
-        "system_prompt_preview": system_prompt[:1000],
-        "prompt_preview": prompt[:5000],
-    }
-    with suppress(OSError):
-        failures_dir.joinpath(f"{digest}.json").write_text(
-            json.dumps(payload, indent=2), encoding="utf-8"
-        )
 
 
 def _cache_path(
@@ -202,20 +162,207 @@ def _cache_path(
     prompt: str,
     system_prompt: str = SYSTEM_PROMPT,
 ) -> Path:
-    seed = "" if settings.seed is None else str(settings.seed)
-    key = "\n".join(
-        [
-            settings.base_url,
-            settings.model,
-            str(settings.temperature),
-            str(settings.max_tokens),
-            seed,
-            system_prompt,
-            prompt,
-        ]
-    )
+    connection = settings.connection
+    if connection is None:
+        route = ["qoder-v1", settings.dry_run, settings.base_url,
+                 normalize_model(settings.model), reasoning_effort(settings)]
+    else:
+        route = ["openai-compatible-v1", settings.dry_run, connection.base_url, connection.model]
+    key = json.dumps([*route, settings.max_tokens, system_prompt, prompt], ensure_ascii=False)
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     return Path(settings.cache_dir) / f"{digest}.md"
+
+
+def discard_cached_response(
+    settings: DeepSeekSettings,
+    prompt: str,
+    response: str,
+    *,
+    system_prompt: str | None = None,
+) -> bool:
+    """Forget a rejected draft, without dropping a different or newer response."""
+    if not settings.cache_enabled or settings.dry_run:
+        return False
+    path = _cache_path(settings, prompt, system_prompt or SYSTEM_PROMPT)
+    try:
+        with _response_lock:
+            if path.read_bytes() != response.encode("utf-8"):
+                return False
+            path.unlink()
+            return True
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeError):
+        log_warning("Cannot clear invalid model cache; disable prompt caching before resuming.")
+        return False
+
+
+def _diagnostics(body: Any) -> str:
+    if not isinstance(body, dict):
+        return ""
+    reason = ""
+    code = body.get("code")
+    request_id = body.get("request_id")
+    if code in ("request_timeout", "upstream_connect_failed", "sdk_result_error", "upstream_error"):
+        reason += f" {code}"
+    if isinstance(request_id, str) and re.fullmatch(r"chatcmpl-[0-9a-f-]{36}", request_id):
+        reason += f" request_id={request_id}"
+    return reason
+
+
+def _safe_error(exc: Exception, *, external: bool = False) -> str:
+    # SDK exception messages can contain echoed prompts or authorization headers.
+    if isinstance(exc, APIStatusError):
+        details = _diagnostics(exc.body) if not external and exc.status_code >= 500 else ""
+        return f"HTTP {exc.status_code}{details}"
+    return type(exc).__name__
+
+
+def _save_failure(settings: DeepSeekSettings, path: Path, reason: str) -> None:
+    _record("failures")
+    provider = "API" if settings.connection is not None else "Qoder"
+    log_warning(f"{provider} {settings.model}: {reason}", echo=False)
+    if settings.cache_enabled:
+        with suppress(OSError):
+            _atomic_write(
+                path.parent / "failures" / f"{path.stem}.json",
+                json.dumps({"model": settings.model, "error": reason}),
+            )
+
+
+class _CallFailed(RuntimeError):
+    """Safe to display: contains no message supplied by a remote endpoint."""
+
+
+def test_connection(connection: ApiConnection) -> None:
+    """One bounded, uncached request with no user context or research metrics."""
+    settings = DeepSeekSettings(connection=connection)
+    try:
+        with _make_client(settings, httpx.Timeout(30, connect=5, write=5, pool=5)) as client:
+            response = client.chat.completions.create(
+                model=settings.model, messages=[{"role": "user", "content": "Reply OK."}],
+                max_tokens=32, stream=False,
+            )
+            if getattr(response, "error", None) is not None:
+                raise ValueError
+            choice = response.choices[0]
+            content = choice.message.content
+            # A reasoning model may spend this small probe budget before its
+            # first answer token. Never publish or persist that reasoning.
+            if choice.finish_reason == "length" and (
+                content is None or isinstance(content, str) and not content.strip()
+            ):
+                content = getattr(choice.message, "reasoning_content", None)
+            if (choice.finish_reason not in ("stop", "length") or not isinstance(content, str)
+                    or not content.strip() or connection.api_key in content):
+                raise ValueError
+    except Exception as exc:
+        raise _CallFailed(f"API connection test failed: {_safe_error(exc, external=True)}") from None
+
+
+class ChatCancelled(RuntimeError):
+    """The user stopped a chat response, not an upstream model failure."""
+
+
+def _check_cancelled(cancelled: Callable[[], bool] | None) -> None:
+    if cancelled is not None and cancelled():
+        raise ChatCancelled("Chat cancelled")
+
+
+def _safe_prefix(text: str, secret: str) -> tuple[str, str]:
+    """Hold back only a possible key prefix split across multiple stream frames."""
+    if secret in text:
+        raise _CallFailed("unsafe API response")
+    start = max(0, len(text) - len(secret) + 1)
+    while (start := text.find(secret[0], start)) != -1:
+        if secret.startswith(text[start:]):
+            return text[:start], text[start:]
+        start += 1
+    return text, ""
+
+
+def _stream_chat(
+    client: OpenAI,
+    params: dict[str, Any],
+    on_delta: Callable[[str], None],
+    cancelled: Callable[[], bool] | None,
+    connection: ApiConnection | None = None,
+) -> tuple[str, str | None, Any]:
+    # Qoder emits one JSON object per SSE data line. The SDK's parsed stream
+    # consumes [DONE], making clean completion indistinguishable from EOF.
+    deadline = time.monotonic() + _CLIENT_TIMEOUT
+    parts: list[str] = []
+    pending = ""
+    finish = None
+    usage = None
+    options = {"stream_options": {"include_usage": True}} if connection is None else {}
+    with client.chat.completions.with_streaming_response.create(
+        **params, stream=True, **options,
+    ) as response:
+        # Some compatible gateways always return a single JSON document.
+        # Handle it in place, without replaying a potentially billable request.
+        if connection is not None and "application/json" in response.headers.get("content-type", "").lower():
+            body = response.json()
+            if "error" in body:
+                raise _CallFailed("API returned an error")
+            choice = body["choices"][0]
+            text = choice["message"]["content"]
+            finish = choice["finish_reason"]
+            if not isinstance(text, str) or connection.api_key in text:
+                raise _CallFailed("invalid API response")
+            _check_cancelled(cancelled)
+            if finish == "stop" and text.strip():
+                on_delta(text)
+            return text, finish, SimpleNamespace(**(body.get("usage") or {}))
+        for line in response.iter_lines():
+            _check_cancelled(cancelled)
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            if not line or line.startswith(":"):
+                continue
+            if connection is not None and line.startswith(("event:", "id:", "retry:")):
+                continue
+            if not line.startswith("data:"):
+                raise _CallFailed("invalid stream frame")
+            data = line[5:].strip()
+            if data == "[DONE]":
+                if pending and finish == "stop":
+                    on_delta(pending)
+                return "".join(parts), finish, usage
+            frame = json.loads(data)
+            if not isinstance(frame, dict):
+                raise _CallFailed("invalid stream frame")
+            if "error" in frame:
+                details = _diagnostics(frame["error"]) if connection is None else ""
+                raise _CallFailed("stream returned an error" + details)
+            if connection is None and frame.get("model") != params["model"]:
+                raise _CallFailed("unexpected response model")
+            if connection is None and "qoder_progress" in frame:
+                continue
+            if isinstance(frame.get("usage"), dict):
+                usage = SimpleNamespace(**frame["usage"])
+            choices = frame.get("choices")
+            if not choices:
+                continue
+            if finish is not None or len(choices) != 1:
+                raise _CallFailed("unexpected stream choice")
+            choice = choices[0]
+            finish = choice.get("finish_reason")
+            content = (choice.get("delta") or {}).get("content")
+            if content is not None and not isinstance(content, str):
+                raise _CallFailed("invalid stream content")
+            if content:
+                parts.append(content)
+                if connection is not None:
+                    content, pending = _safe_prefix(pending + content, connection.api_key)
+                if content:
+                    on_delta(content)
+                _check_cancelled(cancelled)
+        _check_cancelled(cancelled)
+        raise _CallFailed("stream ended before [DONE]")
+
+
+_worker_state = threading.local()
 
 
 def call_deepseek(
@@ -226,99 +373,100 @@ def call_deepseek(
     *,
     long_response: bool = False,
     system_prompt: str | None = None,
+    on_delta: Callable[[str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> str:
+    """Stream provisional answer text to on_delta; only the return value is final."""
+    settings.validate()
+    _check_cancelled(cancelled)
     if settings.dry_run:
-        return dry_run_response or "[DRY RUN]\n\n" + prompt
+        dry = dry_run_response or "[DRY RUN]\n\n" + prompt
+        if on_delta is not None:
+            on_delta(dry)
+            _check_cancelled(cancelled)
+        return dry
 
     effective_system = system_prompt or SYSTEM_PROMPT
-    cache_path = _cache_path(settings, prompt, effective_system)
-    if settings.cache_enabled and cache_path.exists():
-        _record("cache_hits")
-        return cache_path.read_text(encoding="utf-8")
+    external = settings.connection is not None
+    provider = "API" if external else "Qoder"
+    path = _cache_path(settings, prompt, effective_system)
+    if settings.cache_enabled:
+        cached = ""
+        with suppress(OSError, UnicodeError):
+            cached = path.read_bytes().decode("utf-8")
+        if cached.strip() and (not external or settings.connection.api_key not in cached):
+            _record("cache_hits")
+            if on_delta is not None:
+                on_delta(cached)
+                _check_cancelled(cancelled)
+            return cached
 
-    seed = settings.seed
-    threshold = max(1, settings.long_output_token_threshold)
-    use_stream = bool(settings.stream_long_outputs) and (
-        long_response or settings.max_tokens >= threshold
+    # Do not replay ambiguous requests to either provider.
+    worker_cancelled = getattr(_worker_state, "cancelled", None)
+    if worker_cancelled and worker_cancelled.is_set():
+        raise _CallFailed(f"{provider} request cancelled")
+    params = dict(
+        model=settings.model,
+        messages=[
+            {"role": "system", "content": effective_system},
+            {"role": "user", "content": prompt},
+        ],
+        max_tokens=settings.max_tokens,
     )
+    if not external:
+        params["extra_body"] = {"timeout_seconds": _PROXY_TIMEOUT}
+        effort = reasoning_effort(settings)
+        if effort is not None:
+            params["extra_body"]["reasoning_effort"] = effort
+    _record("calls")
+    response_model = settings.model
+    try:
+        if on_delta is not None:
+            text, finish, usage = _stream_chat(client, params, on_delta, cancelled, settings.connection)
+        else:
+            response = client.chat.completions.create(**params, stream=False)
+            if external and getattr(response, "error", None) is not None:
+                raise _CallFailed("API returned an error")
+            response_model = getattr(response, "model", settings.model)
+            usage = getattr(response, "usage", None)
+            choices = getattr(response, "choices", None) or []
+            choice = choices[0] if choices else None
+            finish = getattr(choice, "finish_reason", None)
+            text = getattr(getattr(choice, "message", None), "content", None)
+            if external and isinstance(text, str) and settings.connection.api_key in text:
+                raise _CallFailed("unsafe API response")
+    except ChatCancelled:
+        raise
+    except Exception as exc:
+        _check_cancelled(cancelled)
+        if worker_cancelled and worker_cancelled.is_set():
+            raise _CallFailed(f"{provider} request cancelled") from None
+        reason = str(exc) if isinstance(exc, _CallFailed) else _safe_error(exc, external=external)
+        _save_failure(settings, path, reason)
+        raise _CallFailed(f"{provider} {settings.model} failed: {reason}") from None
 
-    active_client = client
-    if long_response:
-        long_timeout = httpx.Timeout(
-            settings.long_read_timeout,
-            connect=settings.connect_timeout,
-            write=settings.write_timeout,
-            pool=settings.pool_timeout,
-        )
-        active_client = client.with_options(timeout=long_timeout)
+    _check_cancelled(cancelled)
+    if worker_cancelled and worker_cancelled.is_set():
+        raise _CallFailed(f"{provider} request cancelled")
+    _record_usage(settings.model, usage)
+    if not external and response_model != settings.model:
+        _save_failure(settings, path, "unexpected response model")
+        raise _CallFailed(f"Qoder response model does not match {settings.model}")
+    if finish != "stop" or not isinstance(text, str) or not text.strip():
+        if finish in ("length", "tool_calls", "content_filter"):
+            reason = f"incomplete response ({finish})"
+        else:
+            reason = "empty or incomplete response"
+        _save_failure(settings, path, reason)
+        raise _CallFailed(f"{provider} {settings.model}: {reason}")
 
-    messages = [
-        {"role": "system", "content": effective_system},
-        {"role": "user", "content": prompt},
-    ]
-
-    last_error: Exception | None = None
-    retries = max(1, settings.retries)
-    base_sleep = max(0.5, float(settings.retry_sleep_seconds))
-    for attempt in range(1, retries + 1):
-        _record("calls")
+    if settings.cache_enabled:
         try:
-            if use_stream:
-                text, usage = _stream_chat(
-                    active_client,
-                    settings.model,
-                    messages,
-                    settings.temperature,
-                    settings.max_tokens,
-                    seed,
-                )
-            else:
-                kwargs: dict[str, Any] = dict(
-                    model=settings.model,
-                    messages=messages,
-                    temperature=settings.temperature,
-                    max_tokens=settings.max_tokens,
-                )
-                if seed is not None:
-                    kwargs["seed"] = seed
-                response = active_client.chat.completions.create(**kwargs)
-                text = response.choices[0].message.content or ""
-                usage = getattr(response, "usage", None)
-
-            if text.strip():
-                _record_usage(settings.model, usage)
-                if settings.cache_enabled:
-                    cache_path.parent.mkdir(parents=True, exist_ok=True)
-                    cache_path.write_text(text, encoding="utf-8")
-                return text
-            last_error = RuntimeError("DeepSeek returned an empty response")
-        except Exception as exc:  # noqa: BLE001
-            last_error = exc
-            retryable = _is_retryable(exc)
-            # v2.1.4: log every attempt so callers can correlate retries.
-            log_warning(
-                f"call_deepseek attempt {attempt}/{retries} failed: "
-                f"{type(exc).__name__}: {exc} (retryable={retryable})",
-                echo=False,
-            )
-            if not retryable:
-                break
-
-        if attempt < retries:
-            jitter = random.uniform(0.0, base_sleep * 0.5)
-            sleep_seconds = min(base_sleep * (2 ** (attempt - 1)) + jitter, 60.0)
-            _record("retries")
-            time.sleep(sleep_seconds)
-
-    _record("failures")
-    _save_failure(settings, prompt, effective_system, last_error)
-    if last_error is not None:
-        log_exception(
-            f"call_deepseek: gave up after {retries} attempts", last_error, echo=False
-        )
-    raise RuntimeError(
-        f"DeepSeek call failed after {retries} attempts: {last_error}"
-    )
+            with _response_lock:
+                _atomic_write(path, text)
+        except OSError:
+            log_warning("Cannot write model cache; keeping the completed response.")
+    return text
 
 
 def call_deepseek_many(
@@ -329,169 +477,88 @@ def call_deepseek_many(
     *,
     long_response: bool = False,
 ) -> list[str]:
-    """Run prompts in parallel; per-prompt failures are captured as error
-    placeholders so a single bad call cannot kill the whole batch.
-
-    Callers see a string that begins with ``"[DeepSeek failure]"`` and contains
-    the exception message; downstream JSON parsers will route this to their
-    error CSVs.
-    """
-
-    if not prompts:
-        return []
-    dry_run_responses = dry_run_responses or [None] * len(prompts)
+    """Preserve input order and isolate failures using the legacy failure marker."""
+    settings.validate()
+    if dry_run_responses is None:
+        dry_run_responses = [None] * len(prompts)
     if len(dry_run_responses) != len(prompts):
         raise ValueError("dry_run_responses length must match prompts length")
 
-    def _safe_call(prompt: str, dry: str | None, label: str) -> str:
+    # Only collapse identical requests when the caller opted into prompt reuse.
+    if settings.cache_enabled and not settings.dry_run:
+        first: dict[str, int] = {}
+        indices = [first.setdefault(prompt, i) for i, prompt in enumerate(prompts)]
+    else:
+        indices = list(range(len(prompts)))
+    waiting = iter(dict.fromkeys(indices))
+    results: dict[int, str] = {}
+    completed: queue.Queue[tuple[int, str | BaseException]] = queue.Queue()
+    pending: dict[int, tuple[float, threading.Event]] = {}
+    slots = settings.max_concurrent_requests
+    prefix = "[DeepSeek failure] "
+    external = settings.connection is not None
+    provider = "API" if external else "Qoder"
+
+    def request(idx: int, cancelled: threading.Event) -> None:
+        _worker_state.cancelled = cancelled
         try:
-            return call_deepseek(
-                client,
-                settings,
-                prompt,
-                dry_run_response=dry,
+            answer = call_deepseek(
+                client, settings, prompts[idx], dry_run_response=dry_run_responses[idx],
                 long_response=long_response,
             )
-        except Exception as exc:  # noqa: BLE001
-            log_exception(f"call_deepseek_many: {label}", exc, echo=False)
-            return f"[DeepSeek failure] {type(exc).__name__}: {exc}"
+        except _CallFailed as exc:
+            answer = prefix + str(exc)
+        except Exception as exc:
+            if not cancelled.is_set():
+                _record("failures")
+            answer = prefix + f"{provider}: " + _safe_error(exc, external=external)
+        except BaseException as exc:
+            # Deliver process control signals to the caller instead of
+            # leaving it blocked on an abandoned queue until the deadline.
+            completed.put((idx, exc))
+            return
+        completed.put((idx, answer))
 
-    # v2.1.4 (post-codex review): always run prompts through a queue of
-    # *daemon* threads — never ``ThreadPoolExecutor`` — so a worker that
-    # deadlocks on a stuck socket cannot keep the process from exiting.
-    #
-    # codex review of the initial v2.1.4 patch (2026-05-27) called out two
-    # latent hangs in the previous ThreadPoolExecutor + future.result(timeout)
-    # design:
-    #   * ``future.cancel()`` is a no-op once a worker has started running,
-    #     so a serial-retry fallback would happily return while the original
-    #     worker stayed wedged on its httpx socket.
-    #   * The ``with ThreadPoolExecutor(...)`` block calls ``shutdown(wait=True)``
-    #     on exit and blocks the main thread waiting for that wedged worker.
-    # The fix is to keep concurrency entirely outside the executor abstraction:
-    # spawn N daemon threads, drain a Queue, watch each slot with a wall
-    # clock, and *abandon* hung threads when the budget elapses. Daemon
-    # threads die when the interpreter exits — no join, no hang.
-    if settings.max_concurrent_requests <= 1 or len(prompts) == 1:
-        results: list[str] = []
-        for idx, (prompt, dry) in enumerate(zip(prompts, dry_run_responses, strict=True), start=1):
-            results.append(_safe_call(prompt, dry, f"prompt {idx}/{len(prompts)}"))
-        return results
-
-    # codex P2: pick the budget the same way ``make_client`` picks the
-    # request timeout — ``read_timeout`` is the override, ``settings.timeout``
-    # is the default. Falling back to a hard-coded 180s ignored the user's
-    # configured wall clock and made the watchdog much less aggressive than
-    # the user had asked for.
-    raw_timeout = settings.long_read_timeout if long_response else settings.read_timeout
-    if raw_timeout is None:
-        raw_timeout = settings.timeout
-    base_timeout = float(raw_timeout) if raw_timeout else 120.0
-    per_call_budget = max(30.0, base_timeout * float(max(1, settings.retries)) + 15.0)
-
-    max_workers = min(settings.max_concurrent_requests, len(prompts))
-    log_info(
-        f"call_deepseek_many: dispatching {len(prompts)} prompt(s) on {max_workers} daemon worker(s), "
-        f"per-call budget {per_call_budget:.0f}s"
-    )
-
-    work_queue: queue.Queue[tuple[int, str, str | None]] = queue.Queue()
-    for idx, (prompt, dry) in enumerate(zip(prompts, dry_run_responses, strict=True)):
-        work_queue.put((idx, prompt, dry))
-
-    start_time = time.monotonic()
-    results = ["__PENDING__"] * len(prompts)
-    finished_at: list[float | None] = [None] * len(prompts)
-    completion = threading.Event()
-    completed = [0]
-    completed_lock = threading.Lock()
-
-    def _worker() -> None:
+    # Only the coordinator publishes results. A timed-out daemon must not
+    # start queued jobs, overwrite a timeout or trigger a duplicate request.
+    try:
         while True:
+            while len(pending) < slots:
+                idx = next(waiting, None)
+                if idx is None:
+                    break
+                cancelled = threading.Event()
+                pending[idx] = (time.monotonic() + _CLIENT_TIMEOUT, cancelled)
+                threading.Thread(
+                    target=request, args=(idx, cancelled), name="robin-llm-worker", daemon=True
+                ).start()
+            if not pending:
+                break
+            deadline = min(end for end, _ in pending.values())
             try:
-                idx, prompt, dry = work_queue.get_nowait()
+                idx, answer = completed.get(timeout=max(0, deadline - time.monotonic()))
             except queue.Empty:
-                return
-            try:
-                results[idx] = _safe_call(
-                    prompt, dry, f"prompt {idx + 1}/{len(prompts)}"
-                )
-            finally:
-                finished_at[idx] = time.monotonic()
-                with completed_lock:
-                    completed[0] += 1
-                    if completed[0] >= len(prompts):
-                        completion.set()
-
-    for _ in range(max_workers):
-        t = threading.Thread(
-            target=_worker, name="robin-llm-worker", daemon=True
-        )
-        t.start()
-
-    # Wait for completion or for *any* slot to exceed its per-call budget.
-    # We sample every second so a wedged worker is noticed promptly, but we
-    # never block waiting on a join() — daemon threads will be reaped by
-    # the interpreter.
-    deadline = time.monotonic() + per_call_budget * float(len(prompts))
-    poll_interval = 1.0
-    while not completion.is_set():
-        if completion.wait(timeout=poll_interval):
-            break
-        now = time.monotonic()
-        if now > deadline:
-            break
-        # If a worker started a call but never finished within the budget,
-        # mark its slot as a placeholder so callers can stop waiting.
-        # We approximate "when did this call start" with the queue-drain
-        # ordering: if results[idx] is still pending and the worker pool
-        # has been idle for longer than per_call_budget on this slot, give
-        # up on it.
-        for idx in range(len(prompts)):
-            if results[idx] != "__PENDING__":
-                continue
-            # Each slot gets per_call_budget *from the time the worker pool
-            # could have started on it*. We approximate that as
-            # max(start_time, last prior completion) — i.e. the slot
-            # nominally became active when the previous one finished (since
-            # workers consume the queue in order under low concurrency)
-            # but no sooner than the batch dispatch.
-            prev_finish = max(
-                (ts for ts in finished_at[:idx] if ts is not None), default=None
-            )
-            slot_start = max(start_time, prev_finish) if prev_finish else start_time
-            cutoff = slot_start + per_call_budget
-            if now >= cutoff:
-                placeholder = (
-                    f"[DeepSeek failure] timed out after {per_call_budget:.0f}s "
-                    f"(worker did not return — likely socket deadlock)"
-                )
-                log_warning(
-                    f"call_deepseek_many: prompt {idx + 1}/{len(prompts)} timed out "
-                    f"({per_call_budget:.0f}s); abandoning daemon worker"
-                )
-                results[idx] = placeholder
-                finished_at[idx] = now
-                with completed_lock:
-                    completed[0] += 1
-                    if completed[0] >= len(prompts):
-                        completion.set()
-
-    # Anything still pending after we leave the wait loop counts as a
-    # timeout placeholder; daemon workers will keep running in the
-    # background but cannot block process exit.
-    for idx in range(len(prompts)):
-        if results[idx] == "__PENDING__":
-            placeholder = (
-                f"[DeepSeek failure] abandoned after {per_call_budget:.0f}s wall clock"
-            )
-            log_warning(
-                f"call_deepseek_many: prompt {idx + 1}/{len(prompts)} never returned; "
-                "leaving daemon worker behind"
-            )
-            results[idx] = placeholder
-
-    return results
+                now = time.monotonic()
+                for i, (end, cancelled) in list(pending.items()):
+                    if now >= end:
+                        cancelled.set()
+                        del pending[i]
+                        slots -= 1
+                        results[i] = prefix + f"{provider} request timed out"
+                        _record("failures")
+                        log_warning(f"{provider} prompt {i + 1}/{len(prompts)} timed out; not replayed")
+            else:
+                if pending.pop(idx, None) is not None:
+                    if isinstance(answer, BaseException):
+                        raise answer
+                    results[idx] = answer
+        for i in waiting:
+            results[i] = prefix + f"{provider} request skipped: all workers timed out"
+            _record("failures")
+    finally:
+        for _, cancelled in pending.values():
+            cancelled.set()
+    return [results[i] for i in indices]
 
 
 def parse_json_strict(text: str) -> Any:

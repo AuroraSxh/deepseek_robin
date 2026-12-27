@@ -5,39 +5,32 @@ from __future__ import annotations
 import csv
 import json
 import re
-from dataclasses import asdict
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from openai import OpenAI
 
+from deepseek_robin_lite.citation_audit import _check_rows, _filter
 from deepseek_robin_lite.configuration import DeepSeekSettings, RobinLiteConfiguration
-from deepseek_robin_lite.doi import (
-    DOIRecord,
-    DOIValidator,
-    clean_doi,
-    extract_dois,
-    format_doi_markdown,
-    format_source_table,
-    write_aggregate_reports,
-)
+from deepseek_robin_lite.doi import DOIRecord, write_aggregate_reports
 from deepseek_robin_lite.literature_sources import (
     Paper,
     fetch_fulltext,
     rerank_papers,
     search_abstracts,
 )
-from deepseek_robin_lite.llm import call_deepseek, call_deepseek_many
+from deepseek_robin_lite.llm import call_deepseek, call_deepseek_many, discard_cached_response
 from deepseek_robin_lite.prompts import (
     grounded_literature_review_prompt,
     literature_strategy_prompt,
 )
-from deepseek_robin_lite.utils import extract_json_payload, read_cached, slugify, write_text
+from deepseek_robin_lite.utils import slugify, write_text
 
 if TYPE_CHECKING:
     from deepseek_robin_lite.evidence import EvidenceStore
 
 
-PMID_PATTERN = re.compile(r"\bPMID[:\s]*([0-9]{4,9})\b", re.IGNORECASE)
+_LOCAL_TAG = re.compile(r"\[\s*P(\d+)\s*\]", re.I)
 
 
 def _set_evidence(config: RobinLiteConfiguration, evidence_store: "EvidenceStore | None", query: str) -> None:
@@ -60,6 +53,8 @@ def _dry_query_json(config: RobinLiteConfiguration) -> str:
     queries = []
     for index in range(1, config.literature_query_count + 1):
         query_text = templates[(index - 1) % len(templates)]
+        if index > len(templates):
+            query_text += f" (dry-run {index})"
         queries.append(
             {
                 "query": query_text,
@@ -84,292 +79,281 @@ def _ascii_query(text: str) -> str:
     return " ".join(compact[:16])
 
 
-def _parse_queries(text: str) -> list[dict[str, str]]:
-    payload = extract_json_payload(text)
+def _parse_queries(text: str, limit: int) -> list[dict[str, str]]:
+    # A repaired, truncated plan could issue a different public search.
+    stripped = text.strip()
+    if stripped.startswith("```") and stripped.endswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*", "", stripped[:-3], flags=re.I)
+    payload = json.loads(stripped)
     if not isinstance(payload, dict) or not isinstance(payload.get("queries"), list):
         raise ValueError("Literature strategy response must contain a queries array")
     queries: list[dict[str, str]] = []
+    seen = set()
     for item in payload["queries"]:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not isinstance(item.get("query"), str):
             continue
-        query = {str(key): str(value) for key, value in item.items()}
-        if query.get("query"):
-            queries.append(query)
+        query = " ".join(item["query"].split())
+        if not query or query.casefold() in seen:
+            continue
+        seen.add(query.casefold())
+        entry = {"query": query}
+        for key in ("why_it_matters", "expected_evidence_type", "ranking_impact"):
+            if isinstance(item.get(key), str):
+                entry[key] = item[key].strip()
+        queries.append(entry)
+        if len(queries) == limit:
+            break
     if not queries:
-        raise ValueError("No literature queries parsed from DeepSeek response")
+        raise ValueError("No usable literature queries in model response")
     return queries
 
 
-def _format_paper_block(index: int, paper: Paper, *, fulltext_excerpt: str = "", tier: str = "abstract") -> str:
-    lines = [
-        f"[P{index}] {paper.title or '(no title)'}",
-        f"  Source tier: {tier}",
-    ]
-    if paper.pmid:
-        lines.append(f"  PMID: {paper.pmid} (https://pubmed.ncbi.nlm.nih.gov/{paper.pmid}/)")
-    if paper.doi:
-        lines.append(f"  DOI: {paper.doi} (https://doi.org/{paper.doi})")
-    if paper.pmcid:
-        lines.append(f"  PMCID: {paper.pmcid}")
-    if paper.journal or paper.year:
-        lines.append(f"  Venue: {paper.journal} ({paper.year})")
-    if paper.authors:
-        lines.append("  Authors: " + ", ".join(paper.authors[:6]))
-    abstract = paper.abstract.strip() or "[no abstract retrieved]"
-    lines.append("  Abstract:")
-    lines.append("    " + abstract.replace("\n", "\n    "))
-    if fulltext_excerpt:
-        lines.append("  Full-text excerpt:")
-        lines.append("    " + fulltext_excerpt.replace("\n", "\n    "))
+def _paper_block(row: dict, abstract: str, fulltext: str, budget: int) -> str:
+    """Reserve room for the evidence itself, including when titles are long."""
+    header = f"[P{row['paper_index']}] {row['title'][:budget // 4]}\n  Source tier: {row['tier']}\n"
+    for key in ("pmid", "doi"):
+        if row.get(key) and len(header) + len(row[key]) < budget // 2:
+            header += f"  {key.upper()}: {row[key]}\n"
+    text = ""
+    if abstract:
+        size = (budget - len(header)) // (2 if fulltext else 1)
+        text = ("Abstract:\n" + abstract)[:size]
+    if fulltext:
+        text += "\nFull-text excerpt:\n" + fulltext
+    row["evidence_text"] = text[:budget - len(header)]
+    return header + row["evidence_text"]
+
+
+def _retrieve(
+    config: RobinLiteConfiguration,
+    query: str,
+    index: int,
+    stem: str,
+    directory: Path,
+) -> tuple[list[Paper], list[Paper], list[dict], str, list[dict]]:
+    """Keep raw retrieval separate from the bounded, checked evidence in the prompt."""
+    papers = search_abstracts(
+        query,
+        limit=config.literature_round1_limit,
+        cache_dir=config.literature_cache_dir,
+        email=config.literature_email,
+        use_pubmed=config.literature_use_pubmed,
+        use_crossref=config.literature_use_crossref,
+        use_semantic_scholar=config.literature_use_semantic_scholar,
+    )
+    # Keep a metadata-only hit from displacing usable abstracts when full-text
+    # enrichment is disabled. Preserve retrieval order for the raw snapshot.
+    ranked = rerank_papers(query, papers, top_k=len(papers))
+    ranked.sort(key=lambda p: bool(
+        p.integrity_flags or not p.title.strip() or not (p.pmid or p.doi)
+        or (not config.use_fulltext_round2 and not p.abstract.strip())
+    ))
+    top = ranked[:config.literature_round2_topk]
+    write_text(directory / "abstracts" / f"{stem}.json", json.dumps(
+        [paper.to_dict() for paper in papers], ensure_ascii=False, indent=2,
+    ))
+
+    rows, texts = [], {}
+    for number, paper in enumerate(top, 1):
+        abstract, fulltext = paper.abstract.strip(), ""
+        tier = "abstract_only" if abstract else "metadata_only"
+        if config.use_fulltext_round2 and not paper.integrity_flags:
+            result = fetch_fulltext(
+                paper, cache_dir=config.literature_cache_dir, email=config.literature_email,
+                max_chars=config.fulltext_max_chars,
+            )
+            if result.tier not in {"abstract_only", "metadata_only"} and result.text.strip():
+                fulltext, tier = result.text.strip(), result.tier
+                write_text(
+                    directory / "fulltext_excerpts" / f"{stem}_p{number:02d}.txt",
+                    f"# Source tier: {tier}\n# PMID={paper.pmid} DOI={paper.doi}\n\n{fulltext}",
+                )
+        texts[number] = (abstract, fulltext)
+        rows.append({
+            "query_index": index, "paper_index": number, "title": paper.title.strip(),
+            "pmid": paper.pmid, "pmcid": paper.pmcid, "doi": paper.doi,
+            "year": paper.year, "journal": paper.journal, "tier": tier,
+            "source_tier": paper.source_tier, "sources": paper.sources,
+            "integrity_flags": paper.integrity_flags,
+        })
+
+    checked, decisions = _check_rows(rows, directory / "citation_audit", config)
+    limit = config.literature_context_chars
+    included = checked[:limit // 300]
+    budget = limit // max(len(included), 1) - 2
+    blocks = [_paper_block(row, *texts[row["paper_index"]], budget) for row in included]
+    selected = {row["paper_index"] for row in included}
+    for row, decision in zip(rows, decisions, strict=True):
+        decision.update(row, included=row["paper_index"] in selected)
+        if row["pmid"]:
+            decision["pubmed_url"] = f"https://pubmed.ncbi.nlm.nih.gov/{row['pmid']}/"
+        if not decision["included"] and decision["status"] != "excluded":
+            decision["reason"] = "context budget"
+        if decision["status"] == "pubmed_only":
+            decision["reason"] = decision["crossref"]["error"]
+    return papers, top, included, "\n\n".join(blocks), decisions
+
+
+def _write_source_audit(directory: Path, registry: list[dict], decisions: list[dict]) -> None:
+    write_text(directory / "source_registry.json", json.dumps(registry, ensure_ascii=False, indent=2))
+    records: dict[str, DOIRecord] = {}
+    with (directory / "source_tier_audit.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=[
+            "query_index", "paper_index", "pmid", "pmcid", "doi", "title", "journal", "year",
+            "source_tier", "sources", "tier", "integrity_flags", "included", "status", "reason",
+            "pubmed_url",
+        ], extrasaction="ignore")
+        writer.writeheader()
+        for decision in decisions:
+            writer.writerow(decision)
+            if "crossref" in decision:
+                record = DOIRecord(**decision["crossref"])
+                # A title mismatch applies to a single retrieval, not another query's match.
+                if record.valid or record.doi not in records:
+                    records[record.doi] = record
+    write_aggregate_reports(directory, list(records.values()))
+
+
+def _compact_sources(rows: list[dict], cited: set[str], budget: int) -> str:
+    """Prioritize cited records; never cut through a source label or identifier."""
+    lines = []
+    for row in sorted(rows, key=lambda row: f"P{row['paper_index']}" not in cited):
+        label = f"[Q{row['query_index']}:P{row['paper_index']}]"
+        identifier = f"DOI:{row['doi']}" if row["doi"] else f"PMID:{row['pmid']}"
+        prefix = f"{label} {identifier} "
+        if len(prefix) >= budget:
+            continue
+        title = " ".join(row["title"].split())[:min(120, budget - len(prefix) - 1)]
+        lines.append(prefix + title)
+        budget -= len(lines[-1]) + 1
     return "\n".join(lines)
 
 
-def _drop_unverified_citations(text: str, allowed_pmids: set[str], allowed_dois: set[str]) -> tuple[str, list[str]]:
-    """Strip PMID/DOI references that are not in the provided allow-lists.
-
-    Returns (sanitized_text, list_of_dropped_identifiers).
-    """
-
-    dropped: list[str] = []
-
-    def strip_pmid(match: re.Match[str]) -> str:
-        pmid = match.group(1)
-        if pmid in allowed_pmids:
-            return match.group(0)
-        dropped.append(f"PMID:{pmid}")
-        return "[unverified PMID removed]"
-
-    sanitized = PMID_PATTERN.sub(strip_pmid, text)
-
-    for doi in extract_dois(sanitized):
-        cleaned = clean_doi(doi).lower()
-        if cleaned and cleaned not in {d.lower() for d in allowed_dois}:
-            dropped.append(f"DOI:{cleaned}")
-            sanitized = sanitized.replace(doi, "[unverified DOI removed]")
-
-    return sanitized, dropped
-
-
-def _audit_csv_row(paper: Paper, tier: str, query_index: int) -> dict[str, str]:
-    return {
-        "query_index": str(query_index),
-        "pmid": paper.pmid,
-        "pmcid": paper.pmcid,
-        "doi": paper.doi,
-        "title": paper.title.replace("\n", " "),
-        "journal": paper.journal,
-        "year": paper.year,
-        "source_tier": tier,
-        "pubmed_url": paper.pubmed_url,
-    }
+def _compact_review(review: str, budget: int) -> str:
+    if len(review) <= budget:
+        return review
+    # Select complete cited sentences before uncited introductions, then
+    # restore their original order. Avoid clipping identifiers mid-string.
+    heading, _, body = review.partition("\n")
+    remaining = budget - len(heading) - len("\n[...]")
+    if remaining < 1:
+        return "[...]"[:budget]
+    sentences = re.split(r"\n+|(?<=[.!?])\s+|(?<=[。！？])", body)
+    selected = {}
+    for index in sorted(range(len(sentences)), key=lambda i: not re.search(
+        r"\[Q\d+:P\d+\]|\b(?:PMID|PMC\d+)|10\.\d{4,9}/", sentences[i], re.I,
+    )):
+        sentence = sentences[index].strip()
+        if sentence and len(sentence) + 1 <= remaining:
+            selected[index] = sentence
+            remaining -= len(sentence) + 1
+    return "\n".join([heading, *(selected[i] for i in sorted(selected)), "[...]"])
 
 
 def generate_literature_reviews(
     config: RobinLiteConfiguration,
     settings: DeepSeekSettings,
     client: OpenAI,
-    run_dir,
+    run_dir: Path,
     evidence_store: "EvidenceStore | None" = None,
 ) -> dict[str, object]:
+    directory = run_dir / "literature_strategy"
+    audit_dir = directory / "citation_audit"
+    config.literature_source_context = config.literature_review_context = ""
     _set_evidence(config, evidence_store, f"literature strategy {config.question_goal}")
     prompt = literature_strategy_prompt(config)
-    raw_path = run_dir / "literature_strategy" / "query_plan_raw.json"
-    summary_path = run_dir / "literature_strategy" / "query_plan.md"
     write_text(run_dir / "prompts" / "literature_strategy.md", prompt)
-
-    text = read_cached(raw_path, config.resume_existing)
-    if text is None:
-        try:
-            text = call_deepseek(client, settings, prompt, dry_run_response=_dry_query_json(config))
-        except Exception as exc:  # noqa: BLE001 v2.1.3 wider net
-            text = _dry_query_json(config)
-            write_text(run_dir / "literature_strategy" / "literature_strategy_failure.txt", str(exc))
-        write_text(raw_path, text)
-    queries = _parse_queries(text)
-
+    raw = _dry_query_json(config) if settings.dry_run else call_deepseek(client, settings, prompt)
+    try:
+        queries = _parse_queries(raw, config.literature_query_count)
+    except ValueError:
+        discard_cached_response(settings, prompt, raw)
+        raise
+    write_text(directory / "query_plan_raw.json", raw)
     query_lines = ["# Literature Query Plan", ""]
     for index, query in enumerate(queries, start=1):
-        query_lines.extend(
-            [
-                f"## Query {index}",
-                "",
-                f"- Query: {query.get('query', '')}",
-                f"- Why it matters: {query.get('why_it_matters', '')}",
-                f"- Expected evidence type: {query.get('expected_evidence_type', '')}",
-                f"- Ranking impact: {query.get('ranking_impact', '')}",
-                "",
-            ]
-        )
-    write_text(summary_path, "\n".join(query_lines))
+        query_lines.extend([
+            f"## Query {index}", "",
+            f"- Query: {query['query']}",
+            f"- Why it matters: {query.get('why_it_matters', '')}",
+            f"- Expected evidence type: {query.get('expected_evidence_type', '')}",
+            f"- Ranking impact: {query.get('ranking_impact', '')}", "",
+        ])
+    query_plan = "\n".join(query_lines)
+    write_text(directory / "query_plan.md", query_plan)
 
-    review_dir = run_dir / "literature_strategy" / "pseudo_reviews"
-    review_dir.mkdir(exist_ok=True)
-    doi_dir = run_dir / "literature_strategy" / "doi_validation"
-    doi_dir.mkdir(exist_ok=True)
-    abstracts_dir = run_dir / "literature_strategy" / "abstracts"
-    abstracts_dir.mkdir(exist_ok=True)
-    fulltext_dir = run_dir / "literature_strategy" / "fulltext_excerpts"
-    fulltext_dir.mkdir(exist_ok=True)
-
-    doi_validator = (
-        DOIValidator(
-            cache_path=doi_dir / "crossref_cache.json",
-            timeout=config.doi_validation_timeout,
-        )
-        if config.validate_dois
-        else None
-    )
-
-    reviews: list[str] = []
-    all_doi_records: list[DOIRecord] = []
-    pending_prompts: list[str] = []
-    pending_dry: list[str] = []
-    pending_paths: list = []
-    pending_papers: list[list[Paper]] = []
-    pending_query_indices: list[int] = []
-
-    audit_rows: list[dict[str, str]] = []
-    per_query_papers: dict[int, list[Paper]] = {}
-    per_query_topk: dict[int, list[Paper]] = {}
-
-    for index, query in enumerate(queries, start=1):
-        query_text = query.get("query", "")
-        _set_evidence(config, evidence_store, query_text)
-
-        papers = search_abstracts(
-            query_text,
-            limit=config.literature_round1_limit,
-            cache_dir=config.literature_cache_dir,
-            email=config.literature_email,
-            use_pubmed=config.literature_use_pubmed,
-            use_crossref=config.literature_use_crossref,
-            use_semantic_scholar=config.literature_use_semantic_scholar,
-        )
-        per_query_papers[index] = papers
-
-        # Persist round 1 abstracts (provenance).
-        write_text(
-            abstracts_dir / f"query_{index:02d}_{slugify(query_text)}.json",
-            json.dumps([paper.to_dict() for paper in papers], indent=2, sort_keys=True),
-        )
-
-        # Pick top-K for Round 2 fulltext enrichment.
-        top_papers = rerank_papers(query_text, papers, top_k=max(1, config.literature_round2_topk))
-        per_query_topk[index] = top_papers
-
-        # Round 2 fulltext fetch (optional). Full text stays in cache + LLM context only.
-        paper_excerpts: list[tuple[Paper, str, str]] = []
-        for paper in top_papers:
-            tier = "abstract_only"
-            excerpt = ""
-            if config.use_fulltext_round2:
-                result = fetch_fulltext(
-                    paper,
-                    cache_dir=config.literature_cache_dir,
-                    email=config.literature_email,
-                    max_chars=config.fulltext_max_chars,
-                )
-                excerpt = result.text
-                tier = result.tier
-                if excerpt and tier != "abstract_only":
-                    write_text(
-                        fulltext_dir / f"query_{index:02d}_{slugify(query_text)}_p{top_papers.index(paper) + 1:02d}.txt",
-                        f"# Full-text source tier: {tier}\n\n"
-                        f"# Paper: PMID={paper.pmid} DOI={paper.doi}\n\n{excerpt}",
-                    )
-            paper_excerpts.append((paper, excerpt, tier))
-            audit_rows.append(_audit_csv_row(paper, tier, index))
-
-        # Build a grounded prompt that only references the supplied papers.
-        evidence_blocks: list[str] = []
-        for paper_index, (paper, excerpt, tier) in enumerate(paper_excerpts, start=1):
-            evidence_blocks.append(
-                _format_paper_block(paper_index, paper, fulltext_excerpt=excerpt, tier=tier)
-            )
-        evidence_text = "\n\n".join(evidence_blocks) if evidence_blocks else "[No real abstracts retrieved.]"
-
-        review_prompt = grounded_literature_review_prompt(config, query, evidence_text)
-        write_text(
-            run_dir / "prompts" / f"literature_review_{index:02d}_{slugify(query_text)}.md",
-            review_prompt,
-        )
-        review_path = review_dir / f"query_{index:02d}_{slugify(query_text)}.md"
-        review_text = read_cached(review_path, config.resume_existing)
-        if review_text is not None:
-            reviews.append(review_text)
+    per_query_papers, per_query_topk = {}, {}
+    registry, decisions, pending = [], [], []
+    reviews, sources = {}, {}
+    for index, query in enumerate(queries, 1):
+        query_text = query["query"]
+        stem = f"query_{index:02d}_{slugify(query_text)}"
+        path = directory / "pseudo_reviews" / f"{stem}.md"
+        if settings.dry_run:
+            per_query_papers[index], per_query_topk[index] = [], []
+            reviews[index] = f"# Dry-run review {index}\n\nLiterature retrieval disabled.\n"
+            write_text(path, reviews[index])
             continue
-        pending_prompts.append(review_prompt)
-        pending_dry.append(
-            f"# Dry-run grounded review {index}\n\n"
-            f"Query: {query_text}\n\n"
-            f"Top abstracts: {[p.title for p, _, _ in paper_excerpts]}\n"
-        )
-        pending_paths.append(review_path)
-        pending_papers.append([paper for paper, _, _ in paper_excerpts])
-        pending_query_indices.append(index)
+        papers, top, rows, evidence, audit = _retrieve(config, query_text, index, stem, directory)
+        per_query_papers[index], per_query_topk[index] = papers, top
+        decisions.extend(audit)
+        if not rows:
+            reviews[index] = f"No usable evidence retrieved for query {index}; review skipped."
+            write_text(path, reviews[index])
+            continue
+        registry.extend({
+            **{key: value for key, value in row.items() if key != "evidence_text"},
+            "label": f"Q{index}:P{row['paper_index']}",
+        } for row in rows)
+        _set_evidence(config, evidence_store, query_text)
+        prompt = grounded_literature_review_prompt(config, query, evidence)
+        write_text(run_dir / "prompts" / f"literature_review_{index:02d}_{slugify(query_text)}.md", prompt)
+        pending.append((index, path, rows, prompt))
 
-    generated_reviews = call_deepseek_many(client, settings, pending_prompts, pending_dry)
-    for path, papers_for_query, review_text in zip(
-        pending_paths, pending_papers, generated_reviews, strict=True
-    ):
-        allowed_pmids = {paper.pmid for paper in papers_for_query if paper.pmid}
-        allowed_dois = {paper.doi for paper in papers_for_query if paper.doi}
-        sanitized, dropped = _drop_unverified_citations(review_text, allowed_pmids, allowed_dois)
-        if dropped:
-            sanitized += "\n\n<!-- removed unverified citations: " + ", ".join(dropped) + " -->\n"
-        write_text(path, sanitized)
-        reviews.append(sanitized)
-        if doi_validator:
-            records = doi_validator.validate_many(extract_dois(sanitized))
-            all_doi_records.extend(records)
+    _write_source_audit(directory, registry, decisions)
+    if not settings.dry_run and not pending:
+        raise RuntimeError("No usable literature evidence; check source_tier_audit.csv and retrieval logs")
 
-    # Audit CSV for source-tier provenance.
-    audit_csv_path = run_dir / "literature_strategy" / "source_tier_audit.csv"
-    if audit_rows:
-        with audit_csv_path.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(
-                handle,
-                fieldnames=[
-                    "query_index",
-                    "pmid",
-                    "pmcid",
-                    "doi",
-                    "title",
-                    "journal",
-                    "year",
-                    "source_tier",
-                    "pubmed_url",
-                ],
-            )
-            writer.writeheader()
-            writer.writerows(audit_rows)
+    # Retain progress from successful calls, even when a peer in this batch fails.
+    batch_size = settings.max_concurrent_requests
+    failures = []
+    for start in range(0, len(pending), batch_size):
+        batch = pending[start:start + batch_size]
+        generated = call_deepseek_many(client, settings, [entry[3] for entry in batch])
+        for (index, path, rows, prompt), text in zip(batch, generated, strict=True):
+            if not text.strip() or text.lstrip().startswith("[DeepSeek failure]"):
+                discard_cached_response(settings, prompt, text)
+                failures.append(str(index))
+                continue
+            scope = f"query_{index:02d}"
+            review = _filter(text, rows, scope, audit_dir)
+            audit = json.loads((audit_dir / f"{scope}.json").read_text(encoding="utf-8"))
+            cited = {item["label"] for item in audit["citations"]}
+            if not cited:
+                discard_cached_response(settings, prompt, text)
+                reviews[index] = f"No traceable citations for query {index}; draft excluded."
+                write_text(path, f"> {reviews[index]}\n\n{review}")
+                continue
+            write_text(path, review)
+            reviews[index] = _LOCAL_TAG.sub(lambda m: f"[Q{index}:P{m[1]}]", review)
+            sources[index] = _compact_sources(rows, cited, config.literature_context_chars // len(pending))
+        if failures:
+            raise RuntimeError("Literature review generation failed for queries " + ", ".join(failures))
 
-    if doi_validator:
-        write_aggregate_reports(run_dir / "literature_strategy", all_doi_records)
+    if not settings.dry_run and not sources:
+        raise RuntimeError("No literature reviews contained traceable citations")
 
-    context = "\n\n".join(
-        [
-            "The following reviews were synthesized ONLY from real PubMed/Crossref/Semantic "
-            "Scholar abstracts (and, when available, open-access full-text excerpts). All "
-            "PMID/DOI citations have been verified against the retrieved abstracts; any "
-            "unverified identifiers were stripped before this context was written.",
-            "",
-            *[f"## Grounded review {index}\n\n{review}" for index, review in enumerate(reviews, start=1)],
-        ]
-    )
-    write_text(run_dir / "literature_strategy" / "pseudo_literature_review_context.md", context)
-    config.literature_review_context = context
-
-    # Provide a compact verified-source table to downstream stages.
-    verified_records = [record for record in all_doi_records if record.valid]
-    if verified_records:
-        config.literature_source_context = format_source_table(verified_records)
-
+    ordered = [reviews[i] for i in range(1, len(queries) + 1)]
+    sections = [f"## Review Q{index}\n\n{review}" for index, review in enumerate(ordered, 1)]
+    context = "\n\n".join(sections)
+    write_text(directory / "pseudo_literature_review_context.md", context)
+    budget = config.literature_context_chars // len(queries) - 2
+    config.literature_review_context = "\n\n".join(
+        _compact_review(section, max(0, budget)) for section in sections
+    )[:config.literature_context_chars]
+    config.literature_source_context = "\n".join(sources.values())[:config.literature_context_chars]
     return {
-        "queries": queries,
-        "query_plan": "\n".join(query_lines),
-        "reviews": reviews,
-        "context": context,
-        "papers_by_query": per_query_papers,
-        "topk_by_query": per_query_topk,
+        "queries": queries, "query_plan": query_plan,
+        "reviews": ordered, "context": context,
+        "papers_by_query": per_query_papers, "topk_by_query": per_query_topk,
     }
