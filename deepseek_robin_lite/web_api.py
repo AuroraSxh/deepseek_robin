@@ -18,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
-from . import llm, workbuddy
-from .connections import ApiConnection
+from . import codebuddy, llm
+from .connections import ApiConnection, CodeBuddyConnection, ModelConnection
 from .conversations import ConversationStore
 from .qoder import MODELS
 from .runner import _cycle_dirs
@@ -99,6 +99,11 @@ class _Connection(_Input):
     base_url: str = Field(max_length=1024)
     model: str = Field(max_length=160)
     api_key: str = Field(max_length=2048, repr=False)
+
+
+class _CliConnection(_Input):
+    kind: Literal["workbuddy_cli"]
+    model: str = Field("default", max_length=160)
 
 
 class _Send(_Input):
@@ -211,7 +216,7 @@ def _reports(cycles: list[Path]):
 
 
 def _submit(store: ConversationStore, root: Path, payload: _Send, files: list[UploadFile],
-            connection: ApiConnection | None = None) -> dict:
+            connection: ModelConnection | None = None) -> dict:
     if payload.endpoint_id is not None:
         if (not connection or connection.fingerprint != payload.endpoint_id or connection.model != payload.model):
             raise HTTPException(409, "接入已失效或已切换，请重新配置原接口和模型。")
@@ -264,8 +269,7 @@ def create_app(root: Path, output_base_dir: Path) -> FastAPI:
     base = output_base_dir.expanduser().resolve()
     store = ConversationStore(root, base)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
-    workbuddy.install(app)
-    active: tuple[str, ApiConnection] | None = None
+    active: tuple[str, ModelConnection] | None = None
     connection_lock = Lock()
     generation = 0
 
@@ -274,7 +278,7 @@ def create_app(root: Path, output_base_dir: Path) -> FastAPI:
         headers = request.headers
         host = headers.get("host", "").lower()
         path = request.scope["path"]
-        navigation = (request.method == "GET" and path in {"/", "/api/workbuddy/callback"}
+        navigation = (request.method == "GET" and path == "/"
                       and headers.get("sec-fetch-mode") == "navigate")
         if (len(headers.getlist("host")) != 1 or not _LOOPBACK.fullmatch(host)
                 or headers.getlist("origin") not in ([], [f"http://{host}"])
@@ -337,9 +341,10 @@ def create_app(root: Path, output_base_dir: Path) -> FastAPI:
     def health():
         try:
             response = httpx.get("http://127.0.0.1:8788/health", timeout=1, trust_env=False)
-            return {"online": response.status_code == 200}
+            online = response.status_code == 200
         except httpx.HTTPError:
-            return {"online": False}
+            online = False
+        return {"online": online, "codebuddy": codebuddy.available()}
 
     @app.get("/api/connection")
     def connection_info():
@@ -347,14 +352,16 @@ def create_app(root: Path, output_base_dir: Path) -> FastAPI:
         if not current:
             return {}
         kind, connection = current
-        return dict(kind=kind, model=connection.model, base_url=connection.base_url,
+        return dict(kind=kind, model=connection.model,
+                    base_url=connection.base_url if isinstance(connection, ApiConnection) else "",
                     endpoint_id=connection.fingerprint)
 
     @app.post("/api/connection")
-    def connect(data: _Connection):
+    def connect(data: _Connection | _CliConnection):
         nonlocal active, generation
         try:
-            connection = ApiConnection(data.base_url, data.model, data.api_key)
+            connection = (CodeBuddyConnection(data.model) if isinstance(data, _CliConnection)
+                          else ApiConnection(data.base_url, data.model, data.api_key))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         previous = generation
@@ -362,6 +369,8 @@ def create_app(root: Path, output_base_dir: Path) -> FastAPI:
             raise HTTPException(409, "请等当前任务完成后再更换接入。")
         try:
             llm.test_connection(connection)
+        except codebuddy.CodeBuddyError as exc:
+            raise HTTPException(502, str(exc)) from None
         except llm._CallFailed as exc:
             status = re.search(r"HTTP [0-9]{3}\b", str(exc))
             reason = f"（{status.group()}）" if status else ""

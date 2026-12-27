@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from deepseek_robin_lite import runner
+from deepseek_robin_lite import conversations, runner
 from deepseek_robin_lite.configuration import DeepSeekSettings, RobinLiteConfiguration
-from deepseek_robin_lite.connections import ApiConnection
+from deepseek_robin_lite.connections import ApiConnection, CodeBuddyConnection
 
 
 def connection(host="research.example.org", model="lab/model-v1", key="dummy-personal-key"):
@@ -75,6 +75,33 @@ def test_personal_connection_retry_and_rotation(project, monkeypatch):
                 assert private.encode() not in contents
     for name in ("README.md", "run_metrics_summary.md"):
         assert "Qoder" not in (run / name).read_text(encoding="utf-8")
+
+
+def test_cli_run_can_only_continue_on_same_cli_model(project):
+    config, clients, data = project
+    cli = CodeBuddyConnection("kimi")
+    run = runner.run_robin_lite(config, DeepSeekSettings(connection=cli))
+    assert conversations._research_state(run)["research_endpoint_id"] == cli.fingerprint
+    for wrong in (None, CodeBuddyConnection(), connection(model="kimi")):
+        with pytest.raises(ValueError, match="接入"):
+            runner.run_next_cycle(run, data, connection=wrong)
+    assert len(clients) == 1
+    runner.run_next_cycle(run, data, connection=cli)
+    assert read(run / "cycle_2/manifest.json")["provider"] == "workbuddy_cli"
+    assert "WorkBuddy 本机 CLI" in (run / "README.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("service", [None, connection()])
+def test_resume_231_checkpoint_with_matching_service(project, service):
+    config, clients, _ = project
+    run = runner.run_robin_lite(config, DeepSeekSettings(connection=service))
+    cycle = run / "cycle_1"
+    for file, changes in (("manifest.json", {"version": "2.3.1"}), ("status.json", {"status": "failed"})):
+        path = cycle / file
+        path.write_text(json.dumps({**read(path), **changes}), encoding="utf-8")
+    runner.run_next_cycle(run, [], connection=service)
+    assert clients[-1].connection == service
+    assert read(cycle / "status.json")["status"] == "completed"
 
 
 def test_cannot_reroute_existing_run_even_with_qoder_model_name(project):

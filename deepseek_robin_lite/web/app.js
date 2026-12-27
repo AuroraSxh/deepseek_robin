@@ -138,17 +138,26 @@ dialog.onclose = () => {
   $('#body').replaceChildren();
 };
 
+const logo = (id, size) => window.modelIcon?.(id, size) || icon('brain-circuit', size);
+
+function qoderButtons() {
+  return state.models.map(id => `
+    <button data-model="${esc(id)}">${logo(id, 21)}${esc(modelNames[id])}
+    ${!endpointId && id === model ? icon('check', 16) : ''}</button>`).join('');
+}
+
+function modelLabel(connection) {
+  return connection.kind === 'workbuddy_cli' && connection.model === 'default' ? 'WorkBuddy 默认' : connection.model;
+}
+
 function updateModel() {
-  const logo = (id, size) => window.modelIcon?.(id, size) || icon('brain-circuit', size);
-  const label = endpointId ? model : modelNames[model];
+  const label = !endpointId ? modelNames[model] : endpointId === personal.endpoint_id ? modelLabel(personal) : model;
   const symbol = endpointId ? icon('network', 21) : logo(model, 24);
   $('#model').innerHTML = symbol + `<span>${esc(label)}</span>` + icon('chevron-down', 16);
   $('#model').title = '选择模型 · ' + label;
-  $('#models').innerHTML = '<small>本机 Qoder</small>' + state.models.map(id => `
-    <button data-model="${esc(id)}">${logo(id, 21)}${esc(modelNames[id])}
-    ${!endpointId && id === model ? icon('check', 16) : ''}</button>`).join('') +
+  $('#models').innerHTML = '<small>本机 Qoder</small>' + qoderButtons() +
     (personal.endpoint_id ? `<small>${sourceName(personal.kind)}</small>
-      <button data-personal title="${esc(personal.model)}">${rowLabel(personal.model, 'network')}
+      <button data-personal title="${esc(modelLabel(personal))}">${rowLabel(modelLabel(personal), 'network')}
       ${endpointId === personal.endpoint_id ? icon('check', 16) : ''}</button>` : '') +
     `<button data-access>${icon('settings-2', 18)}模型接入与 API Key</button>`;
   $('#simulation').hidden = !settings.dry_run;
@@ -176,48 +185,71 @@ function chooseModel(id, endpoint = null) {
 }
 
 function sourceName(kind) {
-  return kind === 'workbuddy' ? 'WorkBuddy 反代' : '个人 API';
+  if (kind === 'workbuddy_cli') return 'WorkBuddy 本机 CLI';
+  return kind === 'workbuddy' ? 'WorkBuddy 反代' : '自定义 API';
 }
 
 async function access() {
   hideMenus();
-  const [saved, account] = await Promise.all([api('connection'), api('workbuddy')]);
+  const [saved, health] = await Promise.all([api('connection'), api('health').catch(() => null)]);
   personal = saved;
+  localHealth = health;
   updateModel();
   modal('模型接入', $('#access-form').innerHTML);
   const form = $('#credentials');
   const {base_url: address, model: name, api_key: key} = form.elements;
   const connect = $('#connect');
+  const error = $('#probe-error');
+  $('#local-models').innerHTML = qoderButtons();
+  $('#qoder-state').textContent = localHealth?.online ? '本机 Qoder 已连接' : '本机 Qoder 未连接';
+  $('#cli-state span').textContent = localHealth?.codebuddy ? '已检测到 codebuddy' : '未检测到 codebuddy';
   let kind;
+  let route = saved.kind === 'workbuddy' ? 'workbuddy' : 'workbuddy_cli';
   function source(next) {
+    if (kind === next) return;
+    error.hidden = true;
     kind = next;
-    const current = kind === personal.kind;
+    const cli = kind === 'workbuddy_cli';
+    const buddy = cli || kind === 'workbuddy';
+    const current = kind === saved.kind;
     for (const tab of $$('[data-source]')) {
-      tab.setAttribute('aria-pressed', String(tab.dataset.source === kind));
+      tab.setAttribute('aria-pressed', String(tab.dataset.source === (buddy ? 'workbuddy' : kind)));
     }
-    $('#account').hidden = kind !== 'workbuddy';
+    for (const tab of $$('[data-route]')) tab.setAttribute('aria-pressed', String(tab.dataset.route === kind));
+    $('#local').hidden = kind !== 'qoder';
+    form.hidden = kind === 'qoder';
+    $('#routes').hidden = !buddy;
+    $('#cli-state').hidden = $('#cli-note').hidden = !cli;
+    $('#api-note').hidden = cli;
+    for (const input of [address, key]) input.disabled = input.closest('label').hidden = cli;
+    name.required = !cli;
+    name.placeholder = cli ? '留空使用 CLI 默认模型' : '填写服务商提供的模型名';
     address.placeholder = kind === 'workbuddy' ? 'http://127.0.0.1:端口/v1' : 'https://api.example.com/v1';
-    address.value = current ? personal.base_url : '';
-    name.value = current ? personal.model : '';
+    address.value = current ? saved.base_url : '';
+    name.value = current && !(cli && saved.model === 'default') ? saved.model : '';
     key.value = '';
     key.placeholder = current ? '如需更换，请输入新密钥' : '仅用于此接口';
   }
   for (const tab of $$('[data-source]')) tab.onclick = () => {
-    if (tab.dataset.source !== kind) source(tab.dataset.source);
+    source(tab.dataset.source === 'workbuddy' ? route : tab.dataset.source);
   };
-  source(personal.kind || 'external');
+  for (const tab of $$('[data-route]')) tab.onclick = () => {
+    route = tab.dataset.route;
+    source(route);
+  };
+  source(!endpointId && localHealth?.online ? 'qoder' : saved.kind || (localHealth?.codebuddy ? route : 'external'));
   address.oninput = () => { key.value = ''; };
   if (saved.endpoint_id) {
     $('#connected').hidden = false;
-    $('#connected .label').innerHTML = `${icon('circle-check', 16)} ${sourceName(saved.kind)} · ${esc(saved.model)}
-      <small>${esc(saved.base_url)}</small>`;
+    const detail = saved.kind === 'workbuddy_cli' && saved.model === 'default' ? '默认模型' : saved.model;
+    $('#connected .label').innerHTML = `${icon('circle-check', 16)} ${sourceName(saved.kind)} · ${esc(detail)}
+      ${saved.base_url ? '<small>' + esc(saved.base_url) + '</small>' : ''}`;
   }
   $('#local').onclick = e => {
-    // The document's outside-click handler would close the menu we open below.
-    e.stopPropagation();
+    const id = e.target.closest('[data-model]')?.dataset.model;
+    if (!id) return;
     dialog.close();
-    chooseModel(endpointId ? 'deepseek' : model);
-    openMenu($('#model'), $('#models'));
+    chooseModel(id);
   };
   $('#disconnect').onclick = action(async () => {
     personal = await api('connection', 'DELETE');
@@ -225,13 +257,15 @@ async function access() {
     if (mobile.matches) showSidebar(false);
     if (!thread && endpointId) chooseModel('deepseek');
     else updateModel();
-    notify('已清除个人接口和密钥。');
+    notify('已清除 Robin 中的接入配置。');
   });
   form.onsubmit = action(async () => {
     if (connect.disabled) return;
+    error.hidden = true;
     connect.disabled = true;
     connect.textContent = '正在测试…';
-    const body = {kind, base_url: address.value, model: name.value, api_key: key.value};
+    const body = kind === 'workbuddy_cli' ? {kind, model: name.value.trim() || 'default'}
+      : {kind, base_url: address.value, model: name.value, api_key: key.value};
     key.value = '';
     form.inert = true;
     $('#sources').inert = true;
@@ -245,6 +279,12 @@ async function access() {
         updateModel();
         notify('测试通过，可从模型菜单选择。');
       }
+    } catch (err) {
+      if (form.isConnected && dialog.open) {
+        error.textContent = err.message;
+        error.hidden = false;
+        error.scrollIntoView({block: 'nearest'});
+      }
     } finally {
       form.inert = false;
       if (form.isConnected) {
@@ -255,48 +295,8 @@ async function access() {
       connect.textContent = '测试并使用';
     }
   });
-  drawAccount(account);
 }
 $('#access').onclick = action(access);
-
-function drawAccount(account) {
-  const login = $('#login');
-  if (!login) return;
-  const callback = $('#callback');
-  const {configured, nickname, redirect_uri} = account;
-  $('#nickname').textContent = nickname || (configured ? '未登录' : '尚未配置应用 ID、密钥和回调地址');
-  $('#register').hidden = configured;
-  login.hidden = !configured;
-  login.textContent = nickname ? '退出' : '登录';
-  if (nickname) callback.hidden = true;
-  login.onclick = action(async () => {
-    if (nickname) {
-      await api('workbuddy/logout', 'POST', {});
-      return drawAccount(await api('workbuddy'));
-    }
-    const popup = window.open('about:blank', '_blank');
-    if (!popup) throw new Error('请允许弹出 WorkBuddy 授权窗口。');
-    popup.opener = null;
-    try {
-      const {url} = await api('workbuddy/login', 'POST', {});
-      popup.location.replace(url);
-      callback.hidden = !redirect_uri.startsWith('https://');
-      if (!callback.hidden) callback.scrollIntoView({block: 'nearest'});
-    } catch (err) {
-      popup.close();
-      throw err;
-    }
-  });
-  callback.onsubmit = action(async () => {
-    const url = $('#redirect').value.trim();
-    $('#redirect').value = '';
-    await api('workbuddy/complete', 'POST', {url});
-    drawAccount(await api('workbuddy'));
-  });
-}
-window.addEventListener('focus', action(async () => {
-  if ($('#account') && !$('#account').hidden) drawAccount(await api('workbuddy'));
-}));
 
 function configure() {
   modal('研究设置', $('#config').innerHTML);

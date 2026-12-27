@@ -92,14 +92,27 @@
   </dialog>
   <template id="access-form">
     <div class="modes" id="sources" role="group" aria-label="接入类型">
-      <button data-source="external">个人 API</button>
-      <button data-source="workbuddy">WorkBuddy 反代</button>
+      <button data-source="qoder">Qoder</button>
+      <button data-source="workbuddy">WorkBuddy</button>
+      <button data-source="external">自定义 API</button>
     </div>
     <div class="service" id="connected" hidden>
       <div class="label"></div>
       <button type="button" id="disconnect" class="danger">清除</button>
     </div>
-    <form id="credentials" autocomplete="off">
+    <section id="local" hidden>
+      <small id="qoder-state"></small>
+      <div id="local-models"></div>
+    </section>
+    <form id="credentials" autocomplete="off" hidden>
+      <div class="modes" id="routes" role="group" aria-label="WorkBuddy 接入方式" hidden>
+        <button type="button" data-route="workbuddy_cli">本机 CLI</button>
+        <button type="button" data-route="workbuddy">反代 API</button>
+      </div>
+      <div class="service" id="cli-state" hidden>
+        <span></span>
+        <a href="https://www.workbuddy.cn/docs/cli/quickstart" target="_blank" rel="noreferrer">安装与登录</a>
+      </div>
       <div class="fields">
         <label class="wide">接口地址 · Base URL
           <input type="url" name="base_url" required maxlength="1024" spellcheck="false" autocapitalize="off">
@@ -111,24 +124,13 @@
           <input type="password" name="api_key" required maxlength="2048" placeholder="仅用于此接口" autocomplete="new-password">
         </label>
       </div>
-      <p>仅支持兼容 OpenAI Chat Completions 的接口。测试会发送一次简短请求，可能计费。密钥保留在本机内存中，清除或关闭服务后失效。</p>
+      <p id="api-note">支持 OpenAI Chat Completions 兼容接口。测试可能计费。Robin 仅在本机内存中保留密钥，清除接入或关闭服务后即移除。</p>
+      <p id="cli-note" hidden>使用本机 codebuddy 的登录状态。测试可能消耗账号积分。</p>
+      <p id="probe-error" role="alert" hidden></p>
       <footer>
-        <button type="button" id="local">本机 Qoder</button>
         <button class="primary" id="connect">测试并使用</button>
       </footer>
     </form>
-    <section id="account" hidden>
-      <div class="service">
-        <div class="label">WorkBuddy 账号<small id="nickname"></small></div>
-        <button id="login">登录</button>
-        <a id="register" href="https://open.workbuddy.cn/docs/third-party-app" target="_blank" rel="noreferrer" hidden>注册应用</a>
-      </div>
-      <p>账号授权只读取昵称。使用反代仍需独立的接口地址和密钥。</p>
-      <form id="callback" autocomplete="off" hidden>
-        <label>授权后的完整回调地址<input type="password" id="redirect" required maxlength="4000" autocomplete="off"></label>
-        <button>完成登录</button>
-      </form>
-    </section>
   </template>
   <template id="config">
     <form id="params">

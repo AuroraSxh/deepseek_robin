@@ -1,8 +1,25 @@
 # Changelog
 
-## v2.3.1 · 2026-12-27
+## v2.4.0 · 2026-12-27
 
 当前推荐版本，限 `deepseek_robin_lite/`。见 [安装与运行](README.md)、[Notebook 和数据指南](DEEPSEEK_ROBIN_LITE_GUIDE.md)。原版 Robin、历史 demo 和个人研究结果未重算。
+
+### 模型接入
+
+- `web/`、`web_api.py`：保留本机 Qoder 默认选项，另提供 WorkBuddy 和自定义 API。移除只显示昵称的登录、应用登记、回调和相关配置。WorkBuddy 可选本机 CLI 或已有的兼容反代，二者独立使用。
+- `codebuddy.py`、`llm.py`：本机 CLI 为实验功能。首次在终端通过 [WorkBuddy Code](https://www.workbuddy.cn/docs/cli/quickstart) 登录。Robin 只接受完整文本结果，即使未登录时进程返回 0 也不会误判成功。关闭内置工具、外部 MCP 配置和会话持久化；支持取消聊天。CLI 一次返回完整结果，不保证执行网页的输出长度限制。
+- `connections.py`、`runner.py`、`conversations.py`：研究绑定接入方式、服务与模型。兼容 v2.3.0、v2.3.1 的 Qoder 研究，以及 v2.3.1 的兼容 API 研究。多轮 CLI 研究建议指定固定模型 ID，避免默认模型随服务端调整。
+
+### 验证范围
+
+- Python 3.12：`python -m pytest -q deepseek_robin_lite/tests -W error --tb=short`，313 项通过。覆盖接入隔离、失败恢复、CLI 子进程、取消、缓存与旧版研究续跑。
+- 使用官方 CLI 2.192.0 在独立空账号环境验证参数和未登录报错；成功响应使用模拟子进程。未使用真实 WorkBuddy 账号、外部密钥或付费模型，未重新执行在线研究。
+- Chrome 与 Playwright：桌面和 320 像素窄屏检查，模拟反代测试与流式对话、刷新、清除、离线研究追加 CSV 完成第二轮。切换方式后原错误提示不再遮挡按钮。
+- 公开仓库副本通过同一套测试。分别从仓库根目录和 Lite 子目录构建 wheel，包内文件清单一致，不含旧登录模块、私有密钥或会话。隔离安装后 `pip check` 通过，模拟 CLI 子进程完成网页测试接入、对话、刷新、两轮离线研究与清除接入。
+
+## v2.3.1 · 2026-12-27
+
+历史版本。此版仅显示昵称的 WorkBuddy 登录已在 v2.4.0 移除。
 
 ### 模型接入
 
@@ -18,7 +35,7 @@
 
 ## v2.3.0 · 2026-12-27
 
-历史版本，网页入口及接入说明以 v2.3.1 为准。
+历史版本，网页入口及接入说明以 v2.4.0 为准。
 
 ### 对话式 Agent
 

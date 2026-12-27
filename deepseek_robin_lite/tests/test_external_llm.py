@@ -8,7 +8,7 @@ import pytest
 
 from deepseek_robin_lite import debug_log, llm, qoder
 from deepseek_robin_lite.configuration import DeepSeekSettings
-from deepseek_robin_lite.connections import ApiConnection
+from deepseek_robin_lite.connections import ApiConnection, CodeBuddyConnection
 
 
 @pytest.fixture
@@ -123,6 +123,33 @@ def test_cache_isolation(settings):
         for c in (connection, other_host, other_model, None)
     }
     assert len(paths) == 4
+
+
+def test_cli_cache_usage_and_cancellation(settings, monkeypatch):
+    calls = []
+    stopped = False
+
+    def complete(model, system, prompt, *, timeout, cancelled):
+        nonlocal stopped
+        calls.append((model, prompt))
+        if prompt == "stop":
+            stopped = True
+            assert cancelled()
+            raise llm.codebuddy.CodeBuddyError("已取消")
+        return "answer", {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+
+    monkeypatch.setattr(llm.codebuddy, "complete", complete)
+    cli = replace(settings, connection=CodeBuddyConnection(settings.connection.model), cache_enabled=True)
+    assert llm.make_client(cli) is None
+    assert llm._cache_path(cli, "same") != llm._cache_path(settings, "same")
+    assert llm.call_deepseek_many(None, cli, ["same", "same"]) == ["answer", "answer"]
+    assert llm.call_deepseek(None, cli, "same") == "answer"
+    assert calls == [(cli.model, "same")]
+    assert llm.get_metrics_snapshot()["total_tokens"] == 7
+    with pytest.raises(llm.ChatCancelled):
+        llm.call_deepseek(None, cli, "stop", cancelled=lambda: stopped)
+    assert not llm._cache_path(cli, "stop").exists()
+    assert llm.get_metrics_snapshot()["failures"] == 0
 
 
 def test_probe_is_separate_from_workload(settings, tmp_path, transport):

@@ -299,22 +299,22 @@ dialog footer .primary { padding: 0 19px; }
 .fields summary { color: var(--blue); }
 .fields details .fields { padding-top: 14px; }
 #sources { margin-bottom: 18px; border-radius: 8px; background: var(--gray); padding: 4px; }
-#sources button { flex: 1; }
+#sources button { flex: 1 0 auto; padding: 0 4px; }
 #sources button[aria-pressed="true"] { background: white; box-shadow: 0 1px 4px #1924381a; }
-#credentials p, #account p { margin-top: 10px; color: var(--muted); font-size: 12px; }
-#credentials footer { margin-top: 16px; }
-#local { background: var(--gray); }
+#credentials p { margin-top: 10px; color: var(--muted); font-size: 12px; }
+#credentials #probe-error { color: #b42532; font-size: 13px; }
+#credentials footer { margin-top: 16px; justify-content: end; }
+#local-models { margin-top: 6px; }
+#local-models button { justify-content: start; width: 100%; gap: 12px; height: 44px; }
+#local-models .lucide-check { color: var(--blue); margin-left: auto; }
+#routes { margin-bottom: 16px; }
+#cli-state { justify-content: space-between; font-size: 13px; color: var(--muted); }
+#cli-state a { color: var(--blue); text-decoration: none; }
+#cli-state a:hover { text-decoration: underline; }
 #connect:disabled { opacity: .65; }
-#account { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
-.service, #callback { display: flex; align-items: center; gap: 12px; }
+.service { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
 .service .label, .service small { white-space: nowrap; }
 .service svg { color: #169670; }
-#connected { margin-bottom: 14px; }
-#account a, #account button { color: var(--blue); text-decoration: none; }
-#account a:hover { text-decoration: underline; }
-#account button { background: var(--tint); }
-#callback { margin-top: 12px; align-items: end; }
-#callback label { flex: 1; min-width: 0; }
 label { color: #485163; font-size: 13px; }
 .check { display: flex; align-items: center; justify-content: space-between; font-size: 14px; }
 [role="switch"] { appearance: none; margin: 0; width: 34px; height: 20px; border-radius: 10px; padding: 3px; background: #cdd3dc; cursor: pointer; }

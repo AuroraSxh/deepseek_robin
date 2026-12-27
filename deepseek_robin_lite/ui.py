@@ -579,7 +579,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="deepseek-robin-lite-ui",
-        description="Robin-lite 本机网页 Agent（Qoder 或个人 API）",
+        description="Robin-lite 本机网页 Agent（Qoder、WorkBuddy 或自定义 API）",
     )
     parser.add_argument("--host", default="127.0.0.1", choices=LOCAL_HOSTS, help="本机监听地址")
     parser.add_argument("--port", type=int, default=7860, help="端口（默认 7860）")

@@ -1,4 +1,4 @@
-# DeepSeek Robin-lite 使用指南 · v2.3.1
+# DeepSeek Robin-lite 使用指南 · v2.4.0
 
 **第一次用，按 [README](README.md) 安装基础包，打开本机 Agent 网页。** 想逐格检查输入和输出，可以用第 2 节的 Jupyter 示例。
 
@@ -20,39 +20,42 @@ python -m deepseek_robin_lite.ui --port 7860 --output-base-dir robin_output
 
 打开 [本机页面](http://127.0.0.1:7860)，保留终端。左侧可新建、搜索或打开最近对话，也能进入「研究档案」。一个服务一次处理一个任务；同一输出目录只启动一个服务。需要经典 Gradio 表单时，在启动命令后加 `--classic`，试跑勾选 Dry-run。
 
-### 没有 Qoder，怎么用自己的模型？
+### 选择模型接入
 
-已配置本机 Qoder 的电脑，直接从顶部选择模型即可，配置步骤见第 3 节。**只想试用界面**，在右上角「研究设置」打开「离线演练」即可，无需测试接口。
+从侧栏「模型接入」或顶部模型菜单进入。**Qoder** 是本机默认选项，已配置代理时直接选择模型，配置步骤见第 3 节。没有 Qoder 可用 **WorkBuddy** 或 **自定义 API**。三种方式都能用于网页对话和深度研究。只想试用界面，在「研究设置」开启「离线演练」即可，无需测试接入。
 
-其他用户可在网页 Agent 里接入自己的模型，普通对话和深度研究都可用。CLI、Notebook 和经典 Gradio 不读取网页里的个人接入。
+#### 有 WorkBuddy 账号：本机 CLI（实验功能）
 
-从侧栏「模型接入」或顶部模型菜单进入，选择「个人 API」。已有授权的 WorkBuddy 反向代理，选择「WorkBuddy 反代」。两者都需要兼容 OpenAI Chat Completions 的服务。按服务商或网关提供的信息填写三项：
+1. 在启动 Robin 的电脑上安装[官方 CodeBuddy Code](https://www.workbuddy.cn/docs/cli/quickstart)。用 npm 安装需 Node.js 18.20 或更高版本。在终端依次运行：
+
+   ```bash
+   npm install -g @tencent-ai/codebuddy-code
+   codebuddy
+   ```
+
+2. 首次启动选择 **Log in via Chinese Site**，在浏览器完成登录。仅登录桌面端不够。Robin 不会自动安装软件或读取桌面登录凭证。确保启动 Robin 的进程能从 `PATH` 找到 `codebuddy`；若安装后更新了环境变量，请在新终端重启 Robin。
+3. 网页选「WorkBuddy」下默认的「本机 CLI」，不用填密钥。模型 ID 留空时由 CLI 选择默认模型。计划多轮研究时建议从第一轮起填写明确的模型 ID，避免默认模型变化。
+4. 点「测试并使用」，会发一次简短模型请求，可能消耗[账号积分](https://www.workbuddy.cn/docs/workbuddy/Pricing)。确认顶部模型后，新建对话，关闭「离线演练」即可使用。
+
+Robin 通过 CLI 的[无头模式](https://www.workbuddy.cn/docs/cli/headless)调用模型。此接入一次返回完整回答，不支持逐字显示，也无法严格按网页设置限制最大输出长度。
+
+#### 有网关或密钥：WorkBuddy 反代 API 或自定义 API
+
+有已授权的 WorkBuddy 网关，选「WorkBuddy」下的「反代 API」；有其他服务商的密钥，选「自定义 API」。两者都无需安装 CLI，均要求服务兼容 OpenAI Chat Completions。
 
 | 字段 | 填什么 |
 | --- | --- |
 | Base URL | 接口根地址，例如 `https://api.example.com/v1`。远程必须用 HTTPS；只有本机回环地址可用 HTTP，例如 `http://127.0.0.1:9000/v1`。本机 `8788` 留给 Qoder。地址不要带账号、密钥或查询参数。 |
 | 模型 ID | 接口接受的模型标识，按服务商给出的大小写填写。此项会出现在会话和研究记录中。 |
-| API Key | 该服务签发的密钥，只填在此栏。不要填写账号密码、桌面端登录凭据或 WorkBuddy 应用密钥。 |
+| API Key | 该服务签发的密钥，只填在此栏。不要填写账号密码或桌面端登录凭据。 |
 
-核对地址后点「测试并使用」。**测试本身会真实请求模型**，只发送简短测试语，可能计费。成功后新建对话，确认顶部模型，关闭「离线演练」再发送。第一次建议先问一个不含研究材料的简短问题。
+核对地址后点「测试并使用」。测试会发送一次简短请求，可能计费。成功后新建对话，确认顶部模型，关闭「离线演练」再发送。
 
-**密钥存在哪里？** 每个本机服务只保留一组外部连接，所有打开该服务的标签页共用。Robin 只把密钥保存在运行中的服务内存里，不写入文件或浏览器存储。关闭网页不会清除密钥；用完点「清除」或在启动终端按 `Ctrl+C` 停止服务。不要把本机服务共享给其他人。
+#### 切换接入和恢复对话
 
-**重启后怎么继续？** 重新填写原地址和模型 ID，测试通过后打开原对话即可，允许更换该接口的密钥。Robin 用地址和模型 ID 生成指纹，核对是否与旧对话一致。切换外部接口、换外部模型或在外部服务与本机 Qoder 之间切换时请新建对话。清除密钥不会删除会话或报告。
+每个本机服务只保留一组非 Qoder 接入，所有标签页共用。请勿与他人共用服务。Robin 仅把 API Key 保存在服务内存中。点「清除」或停止服务会移除接入，不会登出官方 CLI，也不会删除会话或报告。只关闭网页不会清除接入。
 
-### WorkBuddy 账号登录（可选）
-
-只用兼容网关时可跳过这一步。Robin 的账号登录只读取并显示昵称，**不会提供模型访问权限或生成反代 Key**。具体授权要求见 WorkBuddy [第三方应用](https://open.workbuddy.cn/docs/third-party-app)和 [Open API](https://open.workbuddy.cn/docs/openapi)。
-
-1. 在 WorkBuddy 开放平台为自己的应用登记回调地址，申请 `user.profile.readable` 个人资料权限。应用获准后，在启动 Robin 的服务环境中设置 `ROBIN_WORKBUDDY_CLIENT_ID`、`ROBIN_WORKBUDDY_CLIENT_SECRET` 和 `ROBIN_WORKBUDDY_REDIRECT_URI`，再启动网页服务。应用密钥只放在本机服务端，勿写入仓库。
-2. 在「WorkBuddy 反代」页发起登录，在官方页面授权。回调地址须与应用登记值逐字一致，不带查询参数或片段。根据登记类型，按下表完成登录。
-
-| 登记地址 | 如何完成 |
-| --- | --- |
-| 平台允许本机 HTTP 回调时，例如 `http://127.0.0.1:7860/api/workbuddy/callback` | 主机名、端口与打开 Robin 的地址一致，路径固定为 `/api/workbuddy/callback`。成功后可关闭回调页面，返回 Robin。 |
-| 自己控制的 HTTPS 回调页 | 回调页需保留地址中的 `code` 和 `state`，不要记录或转发。回到发起登录的浏览器，在 Robin 中粘贴授权后的完整回调地址，点「完成登录」。不要向他人分享该地址。 |
-
-请在同一浏览器中于 10 分钟内完成；超时请重新发起。登录成功后，服务只在内存中保留昵称和过期时间，授权令牌不会传给模型网关。退出 Robin 中的账号与清除网关密钥是两个独立操作。
+切换接入方式、外部服务地址或外部模型时，请新建对话。不同接入不共用对话历史。继续旧对话时，恢复原接入方式和模型 ID（原来留空则继续留空）；使用 API 时还需恢复原地址，密钥可以更换。测试通过后再打开原对话。
 
 ### 对话还是深度研究？
 
@@ -61,7 +64,7 @@ python -m deepseek_robin_lite.ui --port 7860 --output-base-dir robin_output
 
 添加附件时区分**参考资料**（TXT、MD、JSON、CSV、TSV、PDF）和**实验数据**（CSV、TSV、FCS）。FCS 只用于深度研究。一次最多 12 个文件，合计不超过 64 MiB，文件名不能重复。初次试用可开启离线演练，分别上传[示例背景](examples/dry_amd_demo_context.md)和[模拟数据表](examples/dry_amd_experimental_results.csv)后发起深度研究。
 
-普通对话的回答逐段显示。点方块可停止生成，可能要等到下一次响应或心跳才生效。未完成的回答不会用于后续追问。深度研究不提供中途停止。
+除 WorkBuddy 本机 CLI 外，普通对话的回答逐段显示。点方块可停止生成，可能要等到下一次响应或心跳才生效。未完成的回答不会用于后续追问。深度研究不提供中途停止。
 
 同一标签页刷新后会回到当前对话。切换会话时会暂存草稿、附件和模型选择，刷新后未发送的内容会丢失。
 
@@ -79,7 +82,7 @@ python -m deepseek_robin_lite.ui --port 7860 --output-base-dir robin_output
 
 完成后可在对话中查看或下载报告和研究文件。切回「对话」可继续追问。要比较新数据，留在原会话，添加新的**实验数据**，选择「深度研究」并说明本轮要比较什么。失败时按原模型、原演练设置重试，不要再次添加附件。更换研究问题或从演练转为正式研究，请新建对话。
 
-「研究档案」只列出当前输出根目录下已登记在 `runs_index.json` 且 `RUN_ID` 匹配的直属项目。导入需要可识别的 `status.json` 和 `manifest.json`。历史结果可以查看，版本不兼容时请另建研究。要找 CLI 示例，启动时改用 `--output-base-dir deepseek_robin_lite/examples/demo_output`。
+「研究档案」只列出当前输出根目录下已登记在 `runs_index.json` 且 `RUN_ID` 匹配的直属项目。导入需要可识别的 `status.json` 和 `manifest.json`。v2.4.0 可继续 v2.3.0、v2.3.1 的 Qoder 研究和 v2.3.1 的外部接口研究。版本不兼容时仍可查看历史结果，请另建研究。要找 CLI 示例，启动时改用 `--output-base-dir deepseek_robin_lite/examples/demo_output`。
 
 会话记录在输出根目录的 `.agent/threads/`，上传原件在 `.agent/uploads/`。删除对话会移除对话记录及其调试日志，**不会删除上传原件或研究目录**。重新导入研究不会还原已删除的聊天历史。清理上传文件前先核对研究清单，续跑可能仍需原件。
 
@@ -118,7 +121,7 @@ jupyter lab
 
 ## 3. 接入本机 Qoder
 
-CLI、Notebook、经典 Gradio 及网页中选择 Qoder 模型的真实运行，需要一份已配置、已登录的本机 Qoder 代理。模型接口固定为 `http://127.0.0.1:8788/v1`，由程序从代理项目内的 `.runtime/model-keys.json` 选取对应凭证。无需将 API Key 写进 Notebook、命令行或 `.env`。
+Robin 命令行研究、Notebook 和经典 Gradio 不使用网页里的 WorkBuddy 或自定义 API。它们和网页的 Qoder 选项都需要已配置、已登录的本机 Qoder 代理才能真实运行。模型接口固定为 `http://127.0.0.1:8788/v1`，由程序从代理项目内的 `.runtime/model-keys.json` 选取对应凭证。无需将 API Key 写进 Notebook、命令行或 `.env`。
 
 如果代理目录 `qoder_fandai/` 与仓库同级，另开终端，从仓库根目录执行：
 
@@ -227,7 +230,7 @@ python -m deepseek_robin_lite.cli run \
 
 ## 7. 用 CLI 恢复失败任务，或追加新数据
 
-本节用于 Qoder 项目。个人 API 或 WorkBuddy 反代的项目请在网页 Agent 中继续，见第 1 节。
+本节用于 Qoder 项目。WorkBuddy 或自定义 API 的项目请在网页 Agent 中继续，见第 1 节。
 
 `run` 建一个项目，`cycle` 继续同一项目。用 `python -m deepseek_robin_lite.cli list-runs` 找到编号，将以下示例中的 `RUN_ID` 换成实际值。使用自定义根目录时，`list-runs` 和 `cycle` 都传 `--output-base-dir`；也可将项目完整路径直接交给 `--continue-from`。
 
@@ -241,7 +244,8 @@ python -m deepseek_robin_lite.cli run \
 | --- | --- |
 | 找不到 `jupyter` 或导入失败 | 确认已激活正确环境并安装 `[notebook]`。在 Notebook 运行 `import sys; print(sys.executable)`，确认路径指向该虚拟环境。 |
 | Qoder 连接或凭证报错 | 核对 `QODER_HOME`、本机服务状态和所选模型的登录授权，不打印凭证文件。 |
-| 个人 API 或 WorkBuddy 反代连接失败 | 核对服务地址、模型 ID 和密钥权限，确认支持 Chat Completions。已登录 WorkBuddy 仍须单独配置网关。 |
+| WorkBuddy 本机 CLI 连接失败 | 在启动 Robin 的终端运行 `codebuddy`，确认命令可用、已登录国内站，所填模型在账号可用范围内。 |
+| 自定义 API 或 WorkBuddy 反代 API 连接失败 | 核对服务地址、模型 ID 和密钥权限，确认支持 Chat Completions。 |
 | 检索记录少、引用被移除 | 检查 `query_plan.md`、来源层级和核验失败原因。没有可用材料或没有可追溯引用的单条综述会被排除，所有检索均无有效结果时真实运行报错。网络超时不能证明论文不存在。 |
 | 找不到 Round 2 文件 | 检查是否提供有效数据、启用反馈和第二轮。只有文献的运行跳过第二轮。 |
 

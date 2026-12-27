@@ -1,4 +1,4 @@
-"""Local Qoder and opt-in OpenAI-compatible chat completions."""
+"""Local Qoder, WorkBuddy Code and OpenAI-compatible chat completions."""
 
 from __future__ import annotations
 
@@ -18,8 +18,9 @@ from typing import Any
 import httpx
 from openai import APIStatusError, OpenAI
 
+from deepseek_robin_lite import codebuddy
 from deepseek_robin_lite.configuration import DeepSeekSettings
-from deepseek_robin_lite.connections import ApiConnection
+from deepseek_robin_lite.connections import ApiConnection, CodeBuddyConnection, ModelConnection
 from deepseek_robin_lite.debug_log import log_warning
 from deepseek_robin_lite.prompts import SYSTEM_PROMPT
 from deepseek_robin_lite.qoder import MODELS, normalize_model
@@ -131,7 +132,10 @@ def _record_usage(model: str, usage: Any) -> None:
     _persist_metrics()
 
 
-def make_client(settings: DeepSeekSettings) -> OpenAI:
+def make_client(settings: DeepSeekSettings) -> OpenAI | None:
+    if isinstance(settings.connection, CodeBuddyConnection):
+        settings.validate()
+        return None
     return _make_client(settings, httpx.Timeout(_CLIENT_TIMEOUT, connect=10, write=30, pool=10))
 
 
@@ -139,6 +143,8 @@ def _make_client(settings: DeepSeekSettings, timeout: httpx.Timeout) -> OpenAI:
     from .qoder import read_model_key
 
     settings.validate()
+    if isinstance(settings.connection, CodeBuddyConnection):
+        raise ValueError("WorkBuddy CLI does not use an HTTP client")
     if settings.dry_run:
         api_key = "dry-run"
     elif settings.connection is not None:
@@ -167,7 +173,8 @@ def _cache_path(
         route = ["qoder-v1", settings.dry_run, settings.base_url,
                  normalize_model(settings.model), reasoning_effort(settings)]
     else:
-        route = ["openai-compatible-v1", settings.dry_run, connection.base_url, connection.model]
+        kind = "workbuddy-cli-v1" if isinstance(connection, CodeBuddyConnection) else "openai-compatible-v1"
+        route = [kind, settings.dry_run, connection.base_url, connection.model]
     key = json.dumps([*route, settings.max_tokens, system_prompt, prompt], ensure_ascii=False)
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     return Path(settings.cache_dir) / f"{digest}.md"
@@ -218,9 +225,15 @@ def _safe_error(exc: Exception, *, external: bool = False) -> str:
     return type(exc).__name__
 
 
+def _provider_name(connection: ModelConnection | None) -> str:
+    if isinstance(connection, CodeBuddyConnection):
+        return "WorkBuddy"
+    return "API" if connection is not None else "Qoder"
+
+
 def _save_failure(settings: DeepSeekSettings, path: Path, reason: str) -> None:
     _record("failures")
-    provider = "API" if settings.connection is not None else "Qoder"
+    provider = _provider_name(settings.connection)
     log_warning(f"{provider} {settings.model}: {reason}", echo=False)
     if settings.cache_enabled:
         with suppress(OSError):
@@ -234,8 +247,11 @@ class _CallFailed(RuntimeError):
     """Safe to display: contains no message supplied by a remote endpoint."""
 
 
-def test_connection(connection: ApiConnection) -> None:
+def test_connection(connection: ModelConnection) -> None:
     """One bounded, uncached request with no user context or research metrics."""
+    if isinstance(connection, CodeBuddyConnection):
+        codebuddy.complete(connection.model, "Respond with OK only.", "Reply OK.", timeout=60)
+        return
     settings = DeepSeekSettings(connection=connection)
     try:
         with _make_client(settings, httpx.Timeout(30, connect=5, write=5, pool=5)) as client:
@@ -366,7 +382,7 @@ _worker_state = threading.local()
 
 
 def call_deepseek(
-    client: OpenAI,
+    client: OpenAI | None,
     settings: DeepSeekSettings,
     prompt: str,
     dry_run_response: str | None = None,
@@ -388,13 +404,14 @@ def call_deepseek(
 
     effective_system = system_prompt or SYSTEM_PROMPT
     external = settings.connection is not None
-    provider = "API" if external else "Qoder"
+    provider = _provider_name(settings.connection)
     path = _cache_path(settings, prompt, effective_system)
     if settings.cache_enabled:
         cached = ""
         with suppress(OSError, UnicodeError):
             cached = path.read_bytes().decode("utf-8")
-        if cached.strip() and (not external or settings.connection.api_key not in cached):
+        if cached.strip() and (not isinstance(settings.connection, ApiConnection)
+                               or settings.connection.api_key not in cached):
             _record("cache_hits")
             if on_delta is not None:
                 on_delta(cached)
@@ -421,7 +438,18 @@ def call_deepseek(
     _record("calls")
     response_model = settings.model
     try:
-        if on_delta is not None:
+        if isinstance(settings.connection, CodeBuddyConnection):
+            text, counts = codebuddy.complete(
+                settings.model, effective_system, prompt, timeout=_CLIENT_TIMEOUT,
+                cancelled=lambda: bool((cancelled and cancelled()) or (worker_cancelled and worker_cancelled.is_set())),
+            )
+            _check_cancelled(cancelled)
+            finish, usage = "stop", SimpleNamespace(**counts)
+            if on_delta is not None:
+                on_delta(text)
+        elif client is None:
+            raise _CallFailed("Missing HTTP client")
+        elif on_delta is not None:
             text, finish, usage = _stream_chat(client, params, on_delta, cancelled, settings.connection)
         else:
             response = client.chat.completions.create(**params, stream=False)
@@ -441,7 +469,7 @@ def call_deepseek(
         _check_cancelled(cancelled)
         if worker_cancelled and worker_cancelled.is_set():
             raise _CallFailed(f"{provider} request cancelled") from None
-        reason = str(exc) if isinstance(exc, _CallFailed) else _safe_error(exc, external=external)
+        reason = str(exc) if isinstance(exc, (_CallFailed, codebuddy.CodeBuddyError)) else _safe_error(exc, external=external)
         _save_failure(settings, path, reason)
         raise _CallFailed(f"{provider} {settings.model} failed: {reason}") from None
 
@@ -470,7 +498,7 @@ def call_deepseek(
 
 
 def call_deepseek_many(
-    client: OpenAI,
+    client: OpenAI | None,
     settings: DeepSeekSettings,
     prompts: list[str],
     dry_run_responses: list[str | None] | None = None,
@@ -497,7 +525,7 @@ def call_deepseek_many(
     slots = settings.max_concurrent_requests
     prefix = "[DeepSeek failure] "
     external = settings.connection is not None
-    provider = "API" if external else "Qoder"
+    provider = _provider_name(settings.connection)
 
     def request(idx: int, cancelled: threading.Event) -> None:
         _worker_state.cancelled = cancelled

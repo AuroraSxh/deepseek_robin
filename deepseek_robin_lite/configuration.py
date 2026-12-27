@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from .connections import ApiConnection
+from .connections import ModelConnection
 from .qoder import BASE_URL, normalize_model
 
 
@@ -21,7 +21,7 @@ class DeepSeekSettings:
     cache_dir: str | Path = ".deepseek_robin_lite_cache"
     max_concurrent_requests: int = 2
     seed: int | None = 42  # Local pair sampling only, not sent to Qoder.
-    connection: ApiConnection | None = field(default=None, repr=False)
+    connection: ModelConnection | None = field(default=None, repr=False)
 
     def validate(self) -> None:
         if self.connection is not None:

@@ -1,4 +1,4 @@
-# DeepSeek Robin-lite v2.3.1
+# DeepSeek Robin-lite v2.4.0
 
 从本机网页里的 **Agent 对话**开始。先讨论问题，准备好材料后切到**深度研究**，生成带来源记录的综述、候选假设排序和实验建议。拿到新数据后，可以回到同一对话比较前后两轮的判断。
 
@@ -23,15 +23,19 @@ Windows PowerShell 用 `py -3.12 -m venv .venv` 和 `.\.venv\Scripts\Activate.ps
 
 ### 选一种模型接入
 
-- **已配置本机 Qoder**：默认走这条路径，在顶部选 DeepSeek、Kimi、GLM 或 MiniMax。首次使用见下文的本机代理检查步骤。
-- **有自己的 API Key**：打开侧栏「模型接入」或顶部模型菜单，选「个人 API」。填写支持 OpenAI Chat Completions 的服务地址（例如 `https://api.example.com/v1`）、模型 ID 和 API Key，点「测试并使用」。这会发送一次简短请求，可能计费。
-- **有已授权的 WorkBuddy 兼容网关**：选「WorkBuddy 反代」，填网关提供的同样三项。可选的 [WorkBuddy 账号登录](deepseek_robin_lite/DEEPSEEK_ROBIN_LITE_GUIDE.md) 只用于显示昵称，不能代替网关密钥。
+打开侧栏「模型接入」或顶部模型菜单，按手头的账号或密钥选择：
 
-后两项仅适用于网页 Agent 的对话和深度研究。每个本机服务只保留一组外部接入，密钥仅存于服务内存，点「清除」或退出服务即失效；关掉标签页不会清除。请勿与他人共用本机服务。继续旧对话时使用原地址和模型 ID，可换新密钥；改用其他接口或其他外部模型时新建对话。
+- **Qoder（本机默认）**：已配置代理时，直接选 DeepSeek、Kimi、GLM 或 MiniMax。
+- **WorkBuddy**：默认「本机 CLI」（实验功能），无需填密钥。先用 `npm install -g @tencent-ai/codebuddy-code` 安装[官方 CLI](https://www.workbuddy.cn/docs/cli/quickstart)，在终端运行 `codebuddy` 登录国内站，确保启动 Robin 的终端能找到该命令。模型 ID 留空用 CLI 默认值，计划续跑时建议填固定 ID。已有授权网关可改选「反代 API」，填写下方三项，无需安装 CLI。
+- **自定义 API**：填写支持 OpenAI Chat Completions 的服务地址（如 `https://api.example.com/v1`）、模型 ID 和 API Key。
+
+WorkBuddy 和自定义 API 仅用于网页对话和深度研究。点「测试并使用」会发一次简短请求，可能消耗积分或产生费用。Robin 不会自动安装 CLI 或读取桌面凭证，单独登录桌面端不够。本机 CLI 一次返回完整回答，无法严格按界面设置限制输出长度。
+
+每个服务只保留一组非 Qoder 接入，所有标签页共用，勿与他人共享。API Key 仅存于服务内存。点「清除」或停止服务会移除接入，不会退出官方 CLI；关闭网页不会清除。切换接入方式或外部模型时新建对话，继续旧对话请恢复原接入和模型 ID。详见[使用指南](deepseek_robin_lite/DEEPSEEK_ROBIN_LITE_GUIDE.md)。
 
 ### 开始对话和研究
 
-1. 左侧新建对话。默认「对话」适合答疑和追问报告，不联网检索文献或核验 DOI。回答逐段显示，点方块可停止生成。
+1. 左侧新建对话。默认「对话」适合答疑和追问报告，不联网检索文献或核验 DOI。点方块可停止生成。
 2. 需要综述时切到「深度研究」。在输入框添加[参考资料](deepseek_robin_lite/examples/dry_amd_demo_context.md)和[实验数据](deepseek_robin_lite/examples/dry_amd_experimental_results.csv)，写清研究目标。在「研究设置」核对 DOI 校验、检索与排序参数后发送。
 3. 完成后可查看、下载报告与研究文件，切回「对话」追问，或添加新实验数据继续研究。左侧「研究档案」可打开同一输出根目录下有完整清单的既有研究。
 
@@ -56,7 +60,7 @@ python -m deepseek_robin_lite.cli run \
 
 ## 真实运行：通过本机 Qoder
 
-CLI、Notebook 和经典 Gradio 的真实运行都通过本机 Qoder；网页 Agent 选择 Qoder 时也用同一地址 `http://127.0.0.1:8788/v1`。
+Robin 命令行研究、Notebook 和经典 Gradio 的真实运行都通过本机 Qoder；网页 Agent 选择 Qoder 时也用同一地址 `http://127.0.0.1:8788/v1`。
 
 如果代理项目与仓库同级，从仓库根目录另开终端，检查服务：
 
@@ -89,7 +93,7 @@ CLI 和网页默认计划 5 条检索式、8 个候选、5 个实验，直接构
 
 一个 **Cycle** 对应一批输入。Cycle 内的 **Round 2** 只在有数据且满足触发条件时进行。它再次评估同一批输入，不能当成第二批独立实验。
 
-网页上重试失败轮会自动沿用原模型和原演练设置，无需添加附件。用个人 API 或 WorkBuddy 反代发起的研究，请在网页中继续。以下命令用于 Qoder 项目，默认沿用上轮模型；有新数据时可用 `--model kimi` 等切换。`RUN_ID` 换成实际编号，也可以使用项目目录的完整路径。
+网页上重试失败轮会自动沿用原模型和原演练设置，无需添加附件。用 WorkBuddy 或自定义 API 发起的研究，请在网页中继续。v2.4.0 兼容 v2.3.0、v2.3.1 的 Qoder 研究和 v2.3.1 的外部接口研究。以下命令用于 Qoder 项目，默认沿用上轮模型；有新数据时可用 `--model kimi` 等切换。`RUN_ID` 换成实际编号，也可以使用项目目录的完整路径。
 
 ```bash
 python -m deepseek_robin_lite.cli list-runs --output-base-dir deepseek_robin_lite/examples/demo_output

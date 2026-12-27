@@ -1,10 +1,11 @@
-"""Explicit personal API credentials, scoped to a local Robin process."""
+"""Optional model connections, scoped to a local Robin process."""
 
 from __future__ import annotations
 
 import hashlib
 import re
 from dataclasses import dataclass, field
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 
@@ -33,6 +34,14 @@ def _endpoint(value: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc.lower()}{path}"
 
 
+def validate_model(value: str) -> str:
+    model = value.strip()
+    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,159}", model)
+            or re.match(r"(?i)sk-[a-z0-9_-]{16,}", model)):
+        raise ValueError("请检查模型 ID，密钥只能填在 API Key 一栏。")
+    return model
+
+
 @dataclass(frozen=True, slots=True)
 class ApiConnection:
     base_url: str = field(repr=False)
@@ -40,12 +49,9 @@ class ApiConnection:
     api_key: str = field(repr=False)
 
     def __post_init__(self) -> None:
-        key, model = self.api_key.strip(), self.model.strip()
+        key, model = self.api_key.strip(), validate_model(self.model)
         if not re.fullmatch(r"[!-~]{1,2048}", key):
             raise ValueError("请填写有效的 API Key，不要包含空格或换行。")
-        if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,159}", model)
-                or re.match(r"(?i)sk-[a-z0-9_-]{16,}", model)):
-            raise ValueError("请检查模型 ID，密钥只能填在 API Key 一栏。")
         if len(self.base_url) > 1024 or key == model or (len(key) >= 6 and (key in model or key in self.base_url)):
             raise ValueError("请检查接口地址和模型名称，密钥只能填在 API Key 一栏。")
         object.__setattr__(self, "base_url", _endpoint(self.base_url))
@@ -55,3 +61,20 @@ class ApiConnection:
     @property
     def fingerprint(self) -> str:
         return hashlib.sha256(f"{self.base_url}\n{self.model}".encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class CodeBuddyConnection:
+    model: str = "default"
+    # Distinct namespace for cache keys and run manifests, never an HTTP target.
+    base_url: ClassVar[str] = "codebuddy://local"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "model", validate_model(self.model.strip() or "default"))
+
+    @property
+    def fingerprint(self) -> str:
+        return hashlib.sha256(f"{self.base_url}\n{self.model}".encode()).hexdigest()
+
+
+ModelConnection = ApiConnection | CodeBuddyConnection

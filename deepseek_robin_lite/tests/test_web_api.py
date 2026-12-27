@@ -85,6 +85,47 @@ def test_probe_does_not_leak_or_replace_a_working_key_on_failure(client, monkeyp
     assert client.get("/api/connection").json() == {}
 
 
+def test_cli_probe_and_chat_do_not_use_api_credentials(client, monkeypatch):
+    calls = []
+
+    def complete(model, system, prompt, *, timeout, cancelled=None):
+        calls.append((model, prompt))
+        if model == "unavailable":
+            raise web_api.codebuddy.CodeBuddyError("请登录 WorkBuddy Code。")
+        return ("OK" if cancelled is None else "CLI reply", {})
+
+    monkeypatch.setattr(web_api.codebuddy, "complete", complete)
+    monkeypatch.setattr(llm, "_make_client", lambda *a: pytest.fail("Unexpected HTTP client"))
+    cli = {"kind": "workbuddy_cli"}
+    rejected = _connect(client, **cli)
+    assert rejected.status_code == 422 and _PERSONAL["api_key"] not in rejected.text
+    assert client.post("/api/connection", headers=_HEADERS, json={**cli, "model": "--help"}).status_code == 400
+    assert calls == []
+    saved = client.post("/api/connection", headers=_HEADERS, json=cli).json()
+    assert saved == {**cli, "model": "default", "base_url": "", "endpoint_id": saved["endpoint_id"]}
+    assert calls == [("default", "Reply OK.")]
+    failure = client.post("/api/connection", headers=_HEADERS, json={**cli, "model": "unavailable"})
+    assert failure.status_code == 502 and "请登录" in failure.text
+    assert client.get("/api/connection").json() == saved
+    args = dict(model="default", endpoint_id=saved["endpoint_id"], dry_run=False)
+    tid = _send(client, **args).json()["id"]
+    record = _finished(client, tid)
+    assert record["messages"][-1]["content"] == "CLI reply"
+    assert len(calls) == 3 and json.loads(calls[-1][1])["question"] == "整理附件"
+    assert client.delete("/api/connection", headers=_HEADERS).is_success
+    assert _send(client, id=tid, **args).status_code == 409
+
+
+def test_no_standalone_account_or_callback(client):
+    assert "注册应用" not in client.get("/").text
+    for path in ("workbuddy", "workbuddy/callback"):
+        assert client.get("/api/" + path).status_code == 404
+    assert client.post("/api/workbuddy/login", headers=_HEADERS, json={}).status_code == 404
+    assert client.get("/api/workbuddy/callback", headers={
+        "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site",
+    }).status_code == 403
+
+
 def test_thread_binds_endpoint_even_with_qoder_alias(client, monkeypatch, tmp_path):
     monkeypatch.setattr(llm, "test_connection", lambda _: None)
     monkeypatch.setattr("socket.socket.connect", lambda *a: pytest.fail("Unexpected network access"))
@@ -288,16 +329,18 @@ def test_only_import_known_runs_in_output_directory(client, tmp_path):
     assert client.post("/api/import", headers=_HEADERS, json={"id": rid}).status_code == 404
 
 
-def test_health_exposes_only_online_flag(client, monkeypatch):
+def test_health_exposes_only_availability_flags(client, monkeypatch):
     def health(url, *, trust_env, timeout):
         assert url == "http://127.0.0.1:8788/health" and not trust_env and timeout == 1
         return httpx.Response(200, text="private")
 
     monkeypatch.setattr(web_api.httpx, "get", health)
-    assert client.get("/api/health").json() == {"online": True}
+    monkeypatch.setattr(web_api.codebuddy, "available", lambda: False)
+    assert client.get("/api/health").json() == {"online": True, "codebuddy": False}
 
     def timeout(*args, **kwargs):
         raise httpx.TimeoutException("private")
 
     monkeypatch.setattr(web_api.httpx, "get", timeout)
-    assert client.get("/api/health").json() == {"online": False}
+    monkeypatch.setattr(web_api.codebuddy, "available", lambda: True)
+    assert client.get("/api/health").json() == {"online": False, "codebuddy": True}

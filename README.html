@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DeepSeek Robin-lite v2.3.1 · 本机 Agent 使用指南</title>
+<title>DeepSeek Robin-lite v2.4.0 · 本机 Agent 使用指南</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -62,7 +62,7 @@ footer { padding-top: 1.5rem; }
 </head>
 <body>
 <header>
-  <strong>DeepSeek Robin-lite <span>v2.3.1</span></strong>
+  <strong>DeepSeek Robin-lite <span>v2.4.0</span></strong>
   <a href="README.md">README</a>
   <a href="deepseek_robin_lite/DEEPSEEK_ROBIN_LITE_GUIDE.md">详细指南</a>
   <a href="CHANGELOG.md">版本记录</a>
@@ -98,7 +98,7 @@ python -m deepseek_robin_lite.cli --help</code></pre>
   <pre><code>python -m deepseek_robin_lite.ui --port 7860</code></pre>
   <p>打开 <a href="http://127.0.0.1:7860">http://127.0.0.1:7860</a>，在左侧新建对话、从顶部选择<a href="#models">模型</a>。输入框旁可添加附件和切换模式。</p>
   <ul>
-    <li><strong>对话：</strong>适合讨论问题、解读本次附件或追问已有报告。回答逐段显示，点方块可停止生成。模型只收到部分历史、报告和附件节选，不会联网检索文献或核验 DOI。</li>
+    <li><strong>对话：</strong>适合讨论问题、解读本次附件或追问已有报告。点方块可停止生成。模型只收到部分历史、报告和附件节选，不会联网检索文献或核验 DOI。</li>
     <li><strong>深度研究：</strong>输入研究目标，按需添加「参考资料」和「实验数据」。先前用于聊天的附件要重新添加。FCS 只能作为深度研究的实验数据上传。右上角「研究设置」可调整 DOI 校验、检索和排名参数。</li>
   </ul>
   <p>研究完成后可查看、下载报告和研究文件。追问时选「对话」；要开下一轮，选「深度研究」并添加新的实验数据。若研究失败，重试会自动沿用原模型和原模式，无需添加附件。换研究问题或切换离线与正式研究时，请新建对话。</p>
@@ -106,17 +106,21 @@ python -m deepseek_robin_lite.cli --help</code></pre>
 </section>
 <section id="models">
   <h2>模型接入</h2>
-  <p>网页默认使用本机 Qoder。确认材料已脱敏并检查用量预算：所选服务会收到问题、近期对话、证据片段和数据摘要等，文献检索还会访问外部数据库。</p>
-  <h3>个人 API 或 WorkBuddy 反代</h3>
-  <p>这两种接入适用于网页 Agent 的对话和深度研究。打开侧栏「模型接入」或顶部模型菜单，选「个人 API」或「WorkBuddy 反代」。两者都需要已授权、兼容 OpenAI Chat Completions 的服务。</p>
+  <p>在侧栏「模型接入」或顶部模型菜单选择「Qoder」「WorkBuddy」或「自定义 API」。默认使用本机 Qoder，已配置时直接选模型。确认材料已脱敏并检查用量预算：所选服务会收到问题、近期对话、证据片段和数据摘要等，文献检索还会访问外部数据库。</p>
+  <h3>WorkBuddy：本机 CLI（实验功能）</h3>
+  <p>先在终端安装<a href="https://www.workbuddy.cn/docs/cli/quickstart">官方 CLI</a>，首次运行选择国内站登录。确保 Robin 进程能从 <code>PATH</code> 找到 <code>codebuddy</code>。Robin 不会自动安装软件或读取桌面凭证，仅登录桌面端不够。</p>
+  <pre><code>npm install -g @tencent-ai/codebuddy-code
+codebuddy</code></pre>
+  <p>网页选「WorkBuddy」下默认的「本机 CLI」，无需密钥。模型 ID 留空时用 CLI 默认模型，计划续跑时建议填写固定 ID。点「测试并使用」会发送一次简短请求，可能消耗<a href="https://www.workbuddy.cn/docs/workbuddy/Pricing">账号积分</a>。本机 CLI 一次返回完整回答，无法严格按界面设置限制输出长度。</p>
+  <h3>WorkBuddy 反代 API 或自定义 API</h3>
+  <p>已有授权网关，选「WorkBuddy」下的「反代 API」；有自己的服务商密钥，选「自定义 API」。两者都无需安装 CLI，服务须兼容 OpenAI Chat Completions。</p>
   <ul>
     <li><strong>Base URL：</strong>接口根地址，例如 <code>https://api.example.com/v1</code>。远程须用 HTTPS，只有本机回环地址可用 HTTP。本机端口 <code>8788</code> 留给 Qoder。</li>
     <li><strong>模型 ID 和 API Key：</strong>填写服务商或网关提供的模型标识和密钥。核对地址后点「测试并使用」，会发送一次可能计费的简短模型请求。</li>
-    <li><strong>WorkBuddy 账号：</strong>登录可选，仅用于显示昵称，无法代替网关密钥。应用注册和回调配置见<a href="deepseek_robin_lite/DEEPSEEK_ROBIN_LITE_GUIDE.md">详细指南第 1 节</a>与 <a href="https://open.workbuddy.cn/docs/openapi">WorkBuddy 授权说明</a>。</li>
   </ul>
-  <p>每个本机服务只保留一组外部接入，密钥仅存于服务内存，点「清除」或停止服务即失效。关闭网页不会清除密钥，请勿与他人共用服务。重启后用原地址和模型 ID 重新接入，可换用新密钥并继续旧对话。切换服务或外部模型时请新建对话。</p>
+  <p>WorkBuddy 和自定义 API 仅用于网页对话和深度研究。每个本机服务只保留一组非 Qoder 接入，所有标签页共用，请勿与他人共享。API Key 仅存于服务内存。点「清除」或停止服务会移除接入，不会退出官方 CLI；关闭网页不会清除。切换接入或外部模型时请新建对话，恢复旧对话见<a href="deepseek_robin_lite/DEEPSEEK_ROBIN_LITE_GUIDE.md">详细指南第 1 节</a>。</p>
   <h3>本机 Qoder</h3>
-  <p>CLI、Notebook 和经典 Gradio 的正式运行都需要 Qoder。若已配置并登录，且代理项目与仓库同级，请从仓库根目录另开终端检查代理。仅在服务未运行时执行 <code>npm start</code>。</p>
+  <p>Robin 命令行研究、Notebook 和经典 Gradio 的正式运行都需要 Qoder。若已配置并登录，且代理项目与仓库同级，请从仓库根目录另开终端检查代理。仅在服务未运行时执行 <code>npm start</code>。</p>
   <pre><code>cd ../qoder_fandai
 npm run status</code></pre>
   <p>代理项目与仓库不在同一级时，在运行 Robin-lite 的终端将 <code>QODER_HOME</code> 指向代理项目目录。程序自动读取对应凭证。Qoder 入口固定为 <code>http://127.0.0.1:8788/v1</code>。</p>
@@ -162,7 +166,7 @@ jupyter lab</code></pre>
 </section>
 <section id="runid">
   <h2>恢复失败任务，或添加新数据</h2>
-  <p>使用个人 API 或 WorkBuddy 反代时，请通过网页恢复原接入并继续研究。以下命令用于 Qoder 项目。在原输出根目录查找项目，将 <code>RUN_ID</code> 替换成实际编号或该项目的完整路径。</p>
+  <p>使用 WorkBuddy 或自定义 API 时，请通过网页恢复原接入并继续研究。v2.4.0 兼容 v2.3.0、v2.3.1 的 Qoder 研究和 v2.3.1 的外部接口研究。以下命令用于 Qoder 项目。在原输出根目录查找项目，将 <code>RUN_ID</code> 替换成实际编号或该项目的完整路径。</p>
   <pre><code>python -m deepseek_robin_lite.cli list-runs --output-base-dir deepseek_robin_lite/examples/demo_output</code></pre>
   <p><strong>失败后恢复原轮：</strong>先检查 <code>debug/robin.log</code>，确认旧进程已停止。沿用原输入、配置、模型和模式，不提交新数据。命令行默认沿用上一轮模型，网页上请选回原模型。离线示例的恢复命令：</p>
   <pre><code>python -m deepseek_robin_lite.cli cycle --continue-from RUN_ID \

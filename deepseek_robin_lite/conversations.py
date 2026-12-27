@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
@@ -13,7 +14,7 @@ from uuid import uuid4
 
 from . import llm, runner
 from .configuration import DeepSeekSettings, RobinLiteConfiguration
-from .connections import ApiConnection
+from .connections import ModelConnection
 from .debug_log import attach_run_dir
 from .qoder import MODELS
 from .utils import write_text
@@ -66,13 +67,14 @@ def _research_state(run_dir: Path) -> dict:
         state = _read_json(latest / "status.json")
         manifest = _read_json(latest / "manifest.json")
         endpoint_id = manifest.get("endpoint_id")
-        if manifest.get("provider") == "external":
+        provider = manifest.get("provider")
+        if provider in ("external", "workbuddy_cli"):
             model = state["model"]
             if (not isinstance(model, str) or not re.fullmatch("[a-f0-9]{64}", endpoint_id)
-                    or state.get("provider") != "external" or state.get("endpoint_id") != endpoint_id):
+                    or state.get("provider") != provider or state.get("endpoint_id") != endpoint_id):
                 raise ValueError
         else:
-            if endpoint_id is not None or state.get("provider") == "external" or state.get("endpoint_id"):
+            if endpoint_id is not None or state.get("provider", "qoder") != "qoder" or state.get("endpoint_id"):
                 raise ValueError
             model = next(k for k, v in MODELS.items() if v == state["model"])
         if (state["status"] not in {"completed", "failed", "running"}
@@ -308,7 +310,7 @@ class ConversationStore:
             raise ValueError("继续研究需要上传新的实验数据。追问请使用对话，研究新问题请新建会话。")
 
     def submit(self, thread_id: str | None, text: str, mode: str, model: str, dry_run: bool,
-               attachments: list[dict], options: dict, connection: ApiConnection | None = None) -> dict:
+               attachments: list[dict], options: dict, connection: ModelConnection | None = None) -> dict:
         with self._lock:
             if self.busy():
                 raise RuntimeError("已有任务正在执行，请稍后再试。")
@@ -406,7 +408,8 @@ class ConversationStore:
             llm.reset_metrics()
             attach_run_dir(self.threads / item["id"])
             settings.cache_enabled = False
-            with llm.make_client(settings) as client:
+            http_client = llm.make_client(settings)
+            with http_client if http_client is not None else nullcontext() as client:
                 return llm.call_deepseek(client, settings, prompt, system_prompt=_CHAT_SYSTEM,
                                          on_delta=publish, cancelled=self._cancel.is_set)
         finally:

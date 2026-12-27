@@ -1,4 +1,4 @@
-"""Run and resume Robin cycles with Qoder or an explicitly supplied API connection."""
+"""Run and resume Robin cycles with Qoder or an explicitly supplied model connection."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from deepseek_robin_lite.closed_loop import (
     write_agent_architecture,
 )
 from deepseek_robin_lite.configuration import DeepSeekSettings, RobinLiteConfiguration
-from deepseek_robin_lite.connections import ApiConnection
+from deepseek_robin_lite.connections import CodeBuddyConnection, ModelConnection
 from deepseek_robin_lite.data_analysis import analyze_data_files
 from deepseek_robin_lite.evidence import build_evidence_store
 from deepseek_robin_lite.falcon import (
@@ -80,14 +80,18 @@ def _provider_fields(settings: DeepSeekSettings) -> dict:
     if settings.connection is None:
         return {"provider": "qoder", "effort": reasoning_effort(settings)}
     # The fingerprint identifies the service and model, independent of credential rotation.
-    return {"provider": "external", "endpoint_id": settings.connection.fingerprint, "effort": None}
+    provider = "workbuddy_cli" if isinstance(settings.connection, CodeBuddyConnection) else "external"
+    return {"provider": provider, "endpoint_id": settings.connection.fingerprint, "effort": None}
 
 
 def is_compatible_manifest(manifest: dict) -> bool:
     version = manifest.get("version")
-    if manifest.get("provider") == "qoder":
-        return version == __version__ or (__version__ == "2.3.1" and version == "2.3.0")
-    return version == __version__ and manifest.get("provider") == "external"
+    provider = manifest.get("provider")
+    if provider == "qoder":
+        return version in (__version__, "2.3.1", "2.3.0")
+    if provider == "external":
+        return version in (__version__, "2.3.1")
+    return provider == "workbuddy_cli" and version == __version__
 
 
 def _manifest(config: RobinLiteConfiguration, settings: DeepSeekSettings) -> dict:
@@ -132,7 +136,7 @@ def run_next_cycle(
     new_data_paths: list[str],
     settings: DeepSeekSettings | None = None,
     *,
-    connection: ApiConnection | None = None,
+    connection: ModelConnection | None = None,
     config_overrides: dict[str, Any] | None = None,
     settings_overrides: dict[str, Any] | None = None,
     output_base_dir: str | Path = "robin_output",
@@ -243,7 +247,7 @@ def _execute_cycle(config, settings, *, run_dir=None, index=1, previous_manifest
             cycle.mkdir(exist_ok=bool(previous_manifest))
             status = {"cycle": index, "dry_run": settings.dry_run, "model": settings.model}
             if settings.connection is not None:
-                status.update(provider="external", endpoint_id=settings.connection.fingerprint)
+                status.update(provider=manifest["provider"], endpoint_id=manifest["endpoint_id"])
 
             def mark(state: str) -> None:
                 write_text(cycle / "status.json", json.dumps({**status, "status": state}, indent=2))
@@ -852,8 +856,11 @@ def _write_run_readme(
     *,
     last_cycle_index: int,
 ) -> None:
-    if settings.connection is not None:
-        provider = "个人 API"
+    if isinstance(settings.connection, CodeBuddyConnection):
+        provider = "WorkBuddy 本机 CLI"
+        continuation = "请在网页通过 WorkBuddy 本机 CLI 接入相同模型，从「研究档案」打开本项目。继续研究请添加新数据；重试失败轮无需附件。"
+    elif settings.connection is not None:
+        provider = "兼容 API"
         continuation = "请在网页使用相同的 API 地址和模型，从「研究档案」打开本项目。继续研究请添加新数据；重试失败轮无需附件。"
     else:
         provider = "Qoder"
